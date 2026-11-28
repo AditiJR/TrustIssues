@@ -47,6 +47,8 @@ class RateLimitStore:
         if is_pg_url(path):
             self.conn = PgConn(path)
             self.conn.execute_script(SCHEMA)
+            # the first statement of a request. a repeat after a dropped connection counts one hit extra at worst
+            self._count = self.conn.execute_repeatable
             return
         if path != ':memory:':
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -54,11 +56,12 @@ class RateLimitStore:
         if path != ':memory:':
             self.conn.execute('PRAGMA journal_mode = WAL')
         self.conn.executescript(SCHEMA)
+        self._count = self.conn.execute
 
     def hit(self, bucket, window_start):
         """count one request and return the new total. one atomic upsert, so instances can't race."""
         with self.lock:
-            return self.conn.execute(_HIT, (bucket, window_start)).fetchone()[0]
+            return self._count(_HIT, (bucket, window_start)).fetchone()[0]
 
     def cleanup(self, now):
         with self.lock:

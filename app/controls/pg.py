@@ -97,6 +97,14 @@ class PgConn:
                 return self._first_statement(run)
             return run()
 
+    def execute_repeatable(self, sql, args=()):
+        """A write the caller says is safe to run twice (ON CONFLICT ..., where a repeat changes nothing that
+        matters). Retried once on a dropped connection, like a SELECT. Never retried inside a transaction."""
+        with self._lock:
+            if not self.in_transaction:
+                self._ensure()
+            return self._first_statement(lambda: self._c.execute(translate(sql), tuple(args)))
+
     def executemany(self, sql, rows):
         with self._lock:
             self._ensure()

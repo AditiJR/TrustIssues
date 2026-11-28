@@ -183,6 +183,20 @@ def test_a_dropped_connection_is_replaced_not_fatal(fresh):
     assert lc.decide('C-1', 'T-1005', '10.00')['outcome'] == 'approved'
 
 
+def test_casework_and_rate_limit_writes_survive_a_dropped_connection(fresh):
+    """Both start with a write, which PgConn does not retry unless told it is safe to repeat."""
+    from app.casework.store import CaseworkStore
+    from app.ratelimit import RateLimitStore
+    rates, cases = RateLimitStore(URL), CaseworkStore(URL)
+    assert rates.hit('ip:203.0.113.7', 60) == 1
+    with psycopg.connect(URL, autocommit=True) as killer:
+        killer.execute('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() '
+                       'AND datname = current_database()')
+    assert rates.hit('ip:203.0.113.7', 60) == 2
+    assert cases.enqueue('case-1', 'scope-1', 'C-1', 'T-1004', 1000, 'damaged')
+    assert len(cases.queue()) == 1
+
+
 def test_records_source_reads_the_same_database(fresh, monkeypatch):
     from app.controls import gate
     from app.rag.records_source import ControlDBSource, pick_source

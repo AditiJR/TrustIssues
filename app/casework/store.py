@@ -89,9 +89,11 @@ class CaseworkStore:
         self.conn.executescript(SCHEMA)
 
     def _write(self, sql, args):
-        """one statement, autocommit. returns how many rows it touched."""
+        """one statement, autocommit. returns how many rows it touched. every write here is safe to repeat,
+        so on postgres a dropped idle connection is retried once."""
         with self.lock:
-            return self.conn.execute(sql, args).rowcount
+            run = self.conn.execute_repeatable if self.pg else self.conn.execute
+            return run(sql, args).rowcount
 
     def _rows(self, sql, args=()):
         with self.lock:
