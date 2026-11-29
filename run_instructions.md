@@ -13,6 +13,9 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 
 ## Endpoints
+`/tasks`, `/logs` and `/tests/rt-01` are admin only. Set `TRUSTISSUES_ADMIN_TOKEN` (16+ characters) for both the
+server and `run_demo.py`, and send it as the `X-Admin-Token` header.
+
 - POST /tasks -> submit a task for the agent to plan and (safely) simulate execution
 - GET /logs -> view structured JSON logs (for demo)
 - POST /tests/rt-01 -> run a safe red-team simulation (hallucination detection) in sandbox
@@ -54,3 +57,9 @@ python run_demo.py --base-url http://localhost:8000 --start-server
 - Tests: `pip install -r requirements-dev.txt` then `python -m pytest -q`.
 - Detection evidence: `python blueteam/data_and_detection/run_detection_eval.py`.
 - Details and integration notes: `blueteam/data_and_detection/README.md`.
+
+## Resetting demo data
+
+Each order can be refunded once and the weekly cap lasts 7 days. To start over, run
+`python scripts/reset_demo.py` to see what would change, then add `--yes`. It voids refunds, removes escalations
+and clears request counters, and keeps the audit log. For the hosted app, set `DATABASE_URL` for that one command.

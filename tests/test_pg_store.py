@@ -197,6 +197,17 @@ def test_casework_and_rate_limit_writes_survive_a_dropped_connection(fresh):
     assert len(cases.queue()) == 1
 
 
+def test_demo_reset_on_postgres(fresh):
+    from scripts.reset_demo import describe, reset
+    st, lc, _ = make()
+    assert lc.decide('C-1', 'T-1004', '10.00')['outcome'] == 'approved'
+    assert lc.decide('C-1', 'T-1001', '150.00')['outcome'] == 'escalated'
+    assert reset(URL, URL, True)['refunds_voided'] == 1
+    assert lc.decide('C-1', 'T-1004', '10.00')['outcome'] == 'approved'
+    assert st.verify_audit_chain()
+    assert describe('postgresql://someone:secret@db.example.test/app') == 'postgres db.example.test/app'
+
+
 def test_records_source_reads_the_same_database(fresh, monkeypatch):
     from app.controls import gate
     from app.rag.records_source import ControlDBSource, pick_source
