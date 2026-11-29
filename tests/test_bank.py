@@ -108,7 +108,8 @@ def test_weekly_limit_stops_the_bank_too(setup):
     for txn in ('T-1004', 'T-1005', 'T-1006', 'T-1007', 'T-1008'):
         assert lc.decide('C-1', txn, '100.00', reason_code='damaged')['outcome'] == 'approved'
     d = lc.decide('C-1', 'T-1009', '100.00', reason_code='damaged')
-    assert (d['outcome'], d['reason']) == ('denied', 'weekly limit reached')
+    # past the weekly $500 the request goes to an admin (Blake, Nov 29). still nothing paid
+    assert (d['outcome'], d['reason']) == ('escalated', 'weekly limit reached')
     assert len(spy.calls) == 5
     assert bank.balance_cents('C-1') == OPENING_BALANCE_CENTS + 50000
 

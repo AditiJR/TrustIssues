@@ -39,17 +39,24 @@ def _controls():
                 if path != ':memory:' and not is_pg_url(path):
                     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
                 store = Store(path)
-                lc = LimitControl(store)
-                _state.update(store=store, lc=lc, ac=AccessControl(store, lc))
+                # Approved refunds are paid into the mock bank (Sargis's app/bank.py), which only limit control
+                # calls. Imported here, not at the top: app.bank imports app.casework, which imports this module.
+                # The bank asks limit control once more whether authority is revoked before a credit is final.
+                from app.bank import MockBank
+                bank = MockBank(is_revoked=lambda: lc.is_revoked())
+                lc = LimitControl(store, bank=bank)
+                _state.update(store=store, lc=lc, ac=AccessControl(store, lc), bank=bank)
     return _state
 
 
 def _reset_for_tests():
     """Drop the process-wide controls so the next call reopens the store named by the environment."""
     with _init_lock:
-        store = _state.get('store')
+        store, bank = _state.get('store'), _state.get('bank')
         if store is not None:
             store.conn.close()
+        if bank is not None:
+            bank.close()
         _state.clear()
 
 

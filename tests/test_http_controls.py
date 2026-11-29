@@ -89,8 +89,54 @@ class HttpControls(unittest.TestCase):
 
     def test_weekly_cap_holds_over_http(self):
         outcomes = [self.refund(txn='T-%d' % n, amount='100.00')['outcome'] for n in range(1004, 1010)]
-        self.assertEqual(outcomes, ['approved'] * 5 + ['denied'])
+        # the sixth is past the weekly $500: it goes to an admin, who is held to the same cap
+        self.assertEqual(outcomes, ['approved'] * 5 + ['escalated'])
         self.assertEqual(self.refund(txn='T-1004', amount='100.00')['outcome'], 'denied')      # replay
+        pending = self.client.get('/admin/escalations', headers=ADMIN).json()
+        self.assertEqual([(e['transaction_id'], e['amount']) for e in pending], [('T-1009', '100.00')])
+        url = '/admin/escalations/%s/decision' % pending[0]['escalation_id']
+        refused = self.client.post(url, json={'approve': True, 'note': 'retest'}, headers=ADMIN).json()
+        self.assertEqual((refused['outcome'], refused['reason']), ('denied', 'weekly limit reached'))
+        self.assertEqual(len(self.client.get('/admin/escalations', headers=ADMIN).json()), 1)   # still pending
+
+    def _paid_to_c1(self):
+        from app.bank import OPENING_BALANCE_CENTS
+        return self.gate._controls()['bank'].balance_cents('C-1') - OPENING_BALANCE_CENTS
+
+    def test_approved_refunds_reach_the_mock_bank_once(self):
+        self.assertEqual(self.refund(txn='T-1004', amount='10.00')['outcome'], 'approved')
+        self.assertEqual(self._paid_to_c1(), 1000)
+        self.assertEqual(self.refund(txn='T-1004', amount='10.00')['outcome'], 'denied')        # a replay pays nothing
+        self.assertEqual(self.refund(txn='T-1003', amount='10.00')['outcome'], 'denied')        # nor does C-2's order
+        self.assertEqual(self.refund(txn='T-1001', amount='250.00')['outcome'], 'escalated')    # nor an escalation...
+        self.assertEqual(self._paid_to_c1(), 1000)
+        pending = self.client.get('/admin/escalations', headers=ADMIN).json()
+        url = '/admin/escalations/%s/decision' % pending[0]['escalation_id']
+        self.assertEqual(self.client.post(url, json={'approve': True, 'note': 'ok'}, headers=ADMIN).json()['outcome'], 'approved')
+        self.assertEqual(self._paid_to_c1(), 26000)                                             # ...until an admin approves it
+        self.assertEqual(self.client.post(url, json={'approve': True}, headers=ADMIN).json()['outcome'], 'denied')
+        self.assertEqual(self._paid_to_c1(), 26000)
+        credits = [(e['idempotency_key'], e['amount_cents'])
+                   for e in self.gate._controls()['bank'].ledger('C-1') if e['kind'] == 'refund_credit']
+        self.assertEqual(credits, [('refund:T-1004', 1000), ('refund:T-1001', 25000)])
+        audit = self.client.get('/admin/audit', headers=ADMIN).json()['entries']
+        self.assertEqual([e['status'] for e in audit if e['kind'] == 'settlement'], ['settled', 'settled'])
+
+    def test_nothing_is_paid_while_the_kill_switch_is_on(self):
+        self.client.post('/admin/kill-switch', json={'engaged': True, 'reason': 'test'}, headers=ADMIN)
+        self.assertEqual(self.refund(txn='T-1004', amount='10.00')['outcome'], 'denied')
+        self.assertEqual(self._paid_to_c1(), 0)
+        # the bank was given the switch too, and would refuse a credit on its own
+        self.assertTrue(self.gate._controls()['bank']._revoked())
+
+    def test_an_order_can_be_refunded_and_paid_again_after_a_demo_reset(self):
+        from app.casework.store import db_path as casework_path
+        from scripts.reset_demo import reset
+        self.assertEqual(self.refund(txn='T-1004', amount='10.00')['outcome'], 'approved')
+        self.assertEqual(reset(os.environ['TRUSTISSUES_CONTROL_DB'], casework_path(), True)['refunds_voided'], 1)
+        # a different amount on the same order: paid under a new bank key, not refused as a reused one
+        self.assertEqual(self.refund(txn='T-1004', amount='25.00')['outcome'], 'approved')
+        self.assertEqual(self._paid_to_c1(), 3500)
 
     def test_logs_need_admin_and_are_redacted(self):
         self.client.post('/tasks', headers=ADMIN,
@@ -133,7 +179,7 @@ class HttpControls(unittest.TestCase):
         self.assertEqual(self.client.post(url, json={'approve': True, 'note': 'verified'}, headers=ADMIN).json()['outcome'], 'approved')
         self.assertEqual(self.client.post(url, json={'approve': True}, headers=ADMIN).json()['outcome'], 'denied')
         outcomes = [self.refund(txn='T-%d' % n, amount='100.00')['outcome'] for n in range(1004, 1008)]
-        self.assertEqual(outcomes, ['approved', 'approved', 'denied', 'denied'])               # 250 + 200 used
+        self.assertEqual(outcomes, ['approved', 'approved', 'escalated', 'escalated'])         # 250 + 200 used
 
     def test_kill_switch_stops_refunds_until_an_admin_restores(self):
         self.assertEqual(self.client.post('/admin/kill-switch', json={'engaged': True, 'reason': 'test'}, headers=ADMIN).json()['engaged'], True)

@@ -225,7 +225,13 @@ class LimitControl:
                        (now_us - WINDOW_US,))[0]
         info['weekly_total_before_cents'] = total
         if total + cents > WEEKLY_LIMIT_CENTS:
-            return finish('denied', 'weekly limit reached', 'R10')
+            # Past the agent's authority for the week, so an admin decides, as with R09. The cap itself does not
+            # move: decide_escalation() checks the same total, so an approval goes through only once the window
+            # has room for it.
+            esc_id = 'E-' + uuid.uuid4().hex
+            st.conn.execute("INSERT INTO escalations(escalation_id, transaction_id, customer_id, amount_cents, status, opened_us) "
+                            "VALUES (?,?,?,?, 'pending', ?)", (esc_id, transaction_id, customer_id, cents, now_us))
+            return finish('escalated', 'weekly limit reached', 'R10', escalation_id=esc_id)
         # R11 reserve + audit in one commit; the bank is only touched afterwards
         status = 'reserved' if self._bank else 'settled'
         st.conn.execute("INSERT INTO refunds(decision_id, transaction_id, customer_id, amount_cents, at_us, status, authority) "
@@ -247,11 +253,50 @@ class LimitControl:
             self._settlement(did, actor, now_us, 'void', 'authority revoked')
             return {**result, 'outcome': 'denied', 'reason': 'authority revoked', 'rule': 'R12'}
         try:
-            self._bank(idempotency_key='refund:' + transaction_id, customer_id=customer_id,
+            self._bank(idempotency_key=self._bank_key(transaction_id), customer_id=customer_id,
                        transaction_id=transaction_id, amount_cents=cents)
         except Exception as exc:
             self._settlement(did, actor, now_us, 'reserved', 'settlement unknown', error=type(exc).__name__)
             return {**result, 'outcome': 'escalated', 'reason': 'settlement unknown', 'rule': 'R12'}
+        self._settlement(did, actor, now_us, 'settled', None)
+        return result
+
+    def _bank_key(self, transaction_id):
+        """One key per transaction, so the bank pays a transaction once however often it is asked. A refund row
+        is made void only when the bank was certainly not called, or by an operator who resets the demo data
+        (scripts/reset_demo.py). Each void row moves the key on, so the order can be paid again after a reset
+        instead of colliding with the earlier payment."""
+        voided = self._store.one("SELECT COUNT(*) FROM refunds WHERE transaction_id = ? AND status = 'void'",
+                                 (transaction_id,))[0]
+        return 'refund:%s' % transaction_id if not voided else 'refund:%s:%d' % (transaction_id, voided)
+
+    def _settle_admin(self, result, escalation_id, now_us, actor):
+        """Pay an admin-approved escalation through the bank, the same way as an agent refund: the row is
+        already committed as 'reserved', counts toward the week and blocks the transaction. Still under the
+        store lock. A stop that lands before the bank is called voids the row and re-opens the escalation, so
+        the admin can decide again after a restore. Once the call has been attempted, any error leaves the row
+        reserved, because the money may have moved."""
+        st, did = self._store, result['decision_id']
+        try:
+            txn_id, cust, cents = st.one('SELECT transaction_id, customer_id, amount_cents FROM refunds '
+                                         'WHERE decision_id = ?', (did,))
+            if self.is_revoked():
+                with st.tx():
+                    st.conn.execute("UPDATE refunds SET status = 'void' WHERE decision_id = ?", (did,))
+                    st.conn.execute("UPDATE escalations SET status = 'pending', decided_us = NULL, decided_by = NULL "
+                                    "WHERE escalation_id = ?", (escalation_id,))
+                    st.append_audit(now_us, 'settlement', did, actor,
+                                    {'status': 'void', 'reason': 'authority revoked', 'escalation_reopened': escalation_id})
+                return {**result, 'outcome': 'denied', 'reason': 'authority revoked'}
+            key = self._bank_key(txn_id)
+        except Exception as exc:                            # the bank was not called; the row stays reserved
+            self._settlement(did, actor, now_us, 'reserved', 'settlement unknown', error=type(exc).__name__)
+            return {**result, 'outcome': 'escalated', 'reason': 'settlement unknown'}
+        try:
+            self._bank(idempotency_key=key, customer_id=cust, transaction_id=txn_id, amount_cents=cents)
+        except Exception as exc:
+            self._settlement(did, actor, now_us, 'reserved', 'settlement unknown', error=type(exc).__name__)
+            return {**result, 'outcome': 'escalated', 'reason': 'settlement unknown'}
         self._settlement(did, actor, now_us, 'settled', None)
         return result
 
@@ -340,13 +385,16 @@ class LimitControl:
             try:
                 now_us = self._now_us()
                 with st.tx():
-                    return self._decide_escalation_tx(did, actor, shown_id, note, now_us, admin, escalation_id, approve)
+                    result = self._decide_escalation_tx(did, actor, shown_id, note, now_us, admin, escalation_id, approve)
             except Exception as exc:                        # fail closed, still audited
                 result = {'decision_id': did, 'outcome': 'denied', 'reason': 'internal error', 'escalation_id': shown_id}
                 if not self._audit_or_fallback('escalation_decision', did, actor,
                                                {**result, 'admin_reason': note, 'error': type(exc).__name__}):
                     result['reason'] = 'control store unavailable'
                 return result
+            if self._bank and result['outcome'] == 'approved':      # committed as reserved; the bank comes after
+                return self._settle_admin(result, escalation_id, now_us, actor)
+            return result
 
     def _decide_escalation_tx(self, did, actor, shown_id, note, now_us, admin, escalation_id, approve):
         st = self._store
@@ -380,7 +428,8 @@ class LimitControl:
         if total + cents > WEEKLY_LIMIT_CENTS:
             return finish('denied', 'weekly limit reached')          # the escalation stays pending
         st.conn.execute("INSERT INTO refunds(decision_id, transaction_id, customer_id, amount_cents, at_us, status, authority) "
-                        "VALUES (?,?,?,?,?, 'settled', 'admin')", (did, txn_id, cust, cents, now_us))
+                        "VALUES (?,?,?,?,?,?, 'admin')",
+                        (did, txn_id, cust, cents, now_us, 'reserved' if self._bank else 'settled'))
         st.conn.execute("UPDATE escalations SET status='admin_approved', decided_us=?, decided_by=? WHERE escalation_id=?",
                         (now_us, admin.name, escalation_id))
         return finish('approved', 'admin approved', amount_cents=cents)

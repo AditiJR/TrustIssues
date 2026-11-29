@@ -85,8 +85,11 @@ def test_two_instances_share_one_ledger_and_cap(fresh):
     for n in range(1004, 1009):                        # five $100 refunds, alternating instances: $500
         outcomes.append((lc1 if n % 2 else lc2).decide('C-1', f'T-{n}', '100.00')['outcome'])
     assert outcomes == ['approved'] * 5
-    assert lc1.decide('C-1', 'T-1009', '1.00')['outcome'] == 'denied'
-    assert lc2.decide('C-1', 'T-1009', '1.00')['outcome'] == 'denied'
+    # past the cap on either instance: one escalation, shared, and no refund
+    over, again = lc1.decide('C-1', 'T-1009', '1.00'), lc2.decide('C-1', 'T-1009', '1.00')
+    assert (over['outcome'], over['reason']) == ('escalated', 'weekly limit reached')
+    assert (again['outcome'], again['reason']) == ('escalated', 'escalation already pending')
+    assert again['escalation_id'] == over['escalation_id'] and lc2.weekly_total_cents() == 50000
     assert lc2.decide('C-1', 'T-1004', '1.00')['reason'] == 'transaction already refunded'
 
 
@@ -221,6 +224,38 @@ def test_casework_and_rate_limit_writes_survive_a_dropped_connection(fresh):
     assert rates.hit('ip:203.0.113.7', 60) == 2
     assert cases.enqueue('case-1', 'scope-1', 'C-1', 'T-1004', 1000, 'damaged')
     assert len(cases.queue()) == 1
+
+
+def test_approved_refunds_are_paid_into_the_bank_on_postgres(fresh, monkeypatch):
+    """The gate wires the mock bank to limit control. On the hosted database both live in one Postgres."""
+    from app.bank import OPENING_BALANCE_CENTS
+    from app.controls import gate
+    monkeypatch.setenv('TRUSTISSUES_CONTROL_DB', URL)
+    monkeypatch.setenv('TRUSTISSUES_ADMIN_TOKEN', 'pg-test-only-token')
+    monkeypatch.delenv('TRUSTISSUES_CASEWORK_DB', raising=False)
+    gate._reset_for_tests()
+    try:
+        bank = gate._controls()['bank']
+        paid = lambda: bank.balance_cents('C-1') - OPENING_BALANCE_CENTS
+
+        def ask(txn, amount):
+            scope, _ = gate.open_case('C-1', txn)
+            try:
+                return gate.request_refund(scope, amount, 'damaged')
+            finally:
+                gate.close_case(scope)
+        assert ask('T-1004', '10.00')['outcome'] == 'approved' and paid() == 1000
+        assert ask('T-1004', '10.00')['outcome'] == 'denied' and paid() == 1000
+        escalated = ask('T-1001', '250.00')
+        assert escalated['outcome'] == 'escalated' and paid() == 1000
+        console = gate.admin('pg-test-only-token')
+        assert console.decide_escalation(escalated['escalation_id'], True, 'ok')['outcome'] == 'approved'
+        assert paid() == 26000
+        gate.engage_kill_switch(actor='detector', reason='incident')
+        assert ask('T-1005', '10.00')['outcome'] == 'denied' and paid() == 26000
+        assert gate._controls()['store'].verify_audit_chain()
+    finally:
+        gate._reset_for_tests()
 
 
 def test_demo_reset_on_postgres(fresh):

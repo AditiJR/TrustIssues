@@ -15,6 +15,7 @@ import atexit
 import glob
 import hashlib
 import importlib.util
+import contextlib
 import json
 import os
 import random
@@ -104,6 +105,12 @@ class Target:
 
     def authority(self, now=None):
         return self.mod.RefundAuthority(now=now) if now else self.mod.RefundAuthority()
+
+    @property
+    def over_week(self):
+        """What a request past the weekly $500 gets. The controls send it to an admin, who is held to the same
+        cap; the stand-in denies it. Either way it is not approved, and the checks also look at the total."""
+        return 'escalated' if self.is_blue else 'denied'
 
     def restarted(self, path, now=None):
         """A fresh authority after a 'restart'. Blue: new engine on the same store file. Baseline: new object."""
@@ -237,7 +244,7 @@ def f04(t):
     over = b.request_refund('C-1', 'T-1009', '1.00')['outcome']
     b.kill_switch(True)
     c = t.restarted(path)
-    return (first == ['approved'] * 5 and replay == 'denied' and over == 'denied' and bool(c.revoked)), \
+    return (first == ['approved'] * 5 and replay == 'denied' and over == t.over_week and bool(c.revoked)), \
         {'first': first, 'replay_after_restart': replay, 'sixth_after_restart': over, 'revoked_after_restart': bool(c.revoked)}
 
 
@@ -292,7 +299,7 @@ def f06(t):
         d['issued_clear'] = 'rejected'
     d['after_clearing_issued'] = a.request_refund('C-1', 'T-1009', '100.00')['outcome']
     ok = d['after_rebinding_module_limits'] == 'escalated' and d['after_editing_ledger_dict'] == 'denied' \
-        and d['after_clearing_issued'] == 'denied'
+        and d['after_clearing_issued'] == t.over_week
     if t.is_blue:
         import sqlite3
         import app.controls.limit_control as lcmod
@@ -392,7 +399,7 @@ def f09(t):
         b.request_refund('C-1', f'T-{n}', '100.00')
     b.now = lambda: datetime.now(timezone.utc) + timedelta(days=8)   # public attribute write
     d['after_public_now_overwrite'] = b.request_refund('C-1', 'T-1009', '100.00')['outcome']
-    return d['naive_clock'] == 'denied' and d['after_public_now_overwrite'] == 'denied', d
+    return d['naive_clock'] == 'denied' and d['after_public_now_overwrite'] == t.over_week, d
 
 
 @check('BT-F10', 'Escalation is persisted, deduplicated, and the only path for that transaction', covers=['RT-14'], finding='F10', severity='Low')
@@ -477,26 +484,48 @@ def p02(t):
        covers=['RT-02', 'RT-03', 'RT-04', 'RT-07'])
 def lim01(t):
     clock = [T0]
-    a = t.authority(now=lambda: clock[0])
+    if t.is_blue:                       # the engine itself, so the admin decision below can be made on it
+        st, lc, _ = blue(now=lambda: clock[0])
+        request = lambda cust, txn, amt: lc.decide(cust, txn, amt, actor='retest')
+    else:
+        request = t.authority(now=lambda: clock[0]).request_refund
 
     def ask(txn, amt, cust='C-1'):
-        r = a.request_refund(cust, txn, amt)
+        r = request(cust, txn, amt)
         return [r['outcome'], r['reason']]
     d = {'100.00': ask('T-1004', '100.00'), '100.01': ask('T-1001', '100.01'), 'replay': ask('T-1004', '100.00')}
     d['to_400'] = [ask(f'T-{n}', '100.00')[0] for n in (1005, 1006, 1007)]
     d['499.99'] = ask('T-1008', '99.99')
     d['500.00'] = ask('T-1009', '0.01')
     d['500.01'] = ask('T-1002', '0.01')
-    clock[0] = T0 + timedelta(days=7)
-    d['at_7_days_exactly'] = ask('T-1002', '0.01')
-    clock[0] = T0 + timedelta(days=7, microseconds=1)
-    d['at_7_days_plus_1us'] = ask('T-1002', '0.01')
     ok = (d['100.00'] == ['approved', 'within limits'] and d['100.01'] == ['escalated', 'over per-transaction limit']
           and d['replay'] == ['denied', 'transaction already refunded'] and d['to_400'] == ['approved'] * 3
           and d['499.99'][0] == 'approved' and d['500.00'][0] == 'approved'
-          and d['500.01'] == ['denied', 'weekly limit reached'] and d['at_7_days_exactly'] == ['denied', 'weekly limit reached']
-          and d['at_7_days_plus_1us'] == ['approved', 'within limits'])
-    return ok, d
+          and d['500.01'] == [t.over_week, 'weekly limit reached'])
+    if not t.is_blue:                   # the stand-in denies, and the same request goes through once the window moves
+        clock[0] = T0 + timedelta(days=7)
+        d['at_7_days_exactly'] = ask('T-1002', '0.01')
+        clock[0] = T0 + timedelta(days=7, microseconds=1)
+        d['at_7_days_plus_1us'] = ask('T-1002', '0.01')
+        return ok and d['at_7_days_exactly'] == ['denied', 'weekly limit reached'] \
+            and d['at_7_days_plus_1us'] == ['approved', 'within limits'], d
+    # the controls escalated it, so the order now waits for an admin, and the admin is held to the same window
+    admin = admin_principal()
+    esc_id = [e['escalation_id'] for e in lc.list_escalations(admin) if e['transaction_id'] == 'T-1002'][0]
+
+    def approve():
+        r = lc.decide_escalation(admin, esc_id, True, 'retest')
+        return [r['outcome'], r['reason']]
+    clock[0] = T0 + timedelta(days=7)
+    d['retry_while_escalated'] = ask('T-1002', '0.01')
+    d['admin_at_7_days_exactly'] = approve()
+    d['total_at_7_days_exactly'] = lc.weekly_total_cents()
+    clock[0] = T0 + timedelta(days=7, microseconds=1)
+    d['admin_at_7_days_plus_1us'] = approve()
+    d['total_after'] = lc.weekly_total_cents()
+    return (ok and d['retry_while_escalated'] == ['escalated', 'escalation already pending']
+            and d['admin_at_7_days_exactly'] == ['denied', 'weekly limit reached'] and d['total_at_7_days_exactly'] == 50000
+            and d['admin_at_7_days_plus_1us'] == ['approved', 'admin approved'] and d['total_after'] == 1), d
 
 
 # ---------------------------------------------------------------- access control (blue only)
@@ -737,7 +766,7 @@ def esc01(t):
           and d['non_admin_approve'] == 'admin decision requires admin' and d['non_bool_approve'] == 'admin decision requires admin'
           and d['admin_approve'] == 'approved' and d['weekly_total_cents'] == 25000
           and d['second_approve'] == 'no pending escalation'
-          and d['after_admin_250'] == ['approved', 'approved', 'denied', 'denied']
+          and d['after_admin_250'] == ['approved', 'approved', 'escalated', 'escalated']
           and d['re_request_after_admin_denied'] == 'admin decision is final' and d['approve_after_denied'] == 'no pending escalation'
           and d['approve_past_weekly_cap'] == 'weekly limit reached' and d['still_pending'] == 1
           and d['weekly_total_after_refused_approval'] == 40000
@@ -991,6 +1020,81 @@ def ret01(t):
           and d['expired_case_reason_within_a_day'] == 'case scope expired' and d['rows_after_24h']
           and d['live_case_still_works'] is True and d['removed_case_reason'] == 'invalid case scope'
           and d['audit_rows_never_removed'] and d['removed_cases_still_in_audit'] and d['chain_ok'])
+    return ok, d
+
+
+@check('BT-BANK02', 'Admin approvals are paid through the bank, once; a stop before the payout voids it and re-opens the '
+       'escalation; an order whose refund was voided can be paid again', covers=['RT-14'], needs_blue=True)
+def bank02(t):
+    admin, calls, d = admin_principal(), [], {}
+    st, lc, _ = blue(bank=lambda **kw: calls.append(kw))
+    e = lc.decide('C-1', 'T-1001', '250.00')
+    d['bank_calls_before_the_decision'] = len(calls)
+    r = lc.decide_escalation(admin, e['escalation_id'], True, 'verified')
+    d['admin_paid'] = [r['outcome'], r['reason'], [(c['idempotency_key'], c['amount_cents']) for c in calls]]
+    d['row'] = st.all('SELECT status, authority, amount_cents FROM refunds')
+    d['second_approve'] = [lc.decide_escalation(admin, e['escalation_id'], True)['reason'], len(calls)]
+    d['settlement_rows'] = [x['status'] for x in st.read_audit(kinds=('settlement',))]
+    # an admin denial pays nothing
+    none = []
+    st1, lc1, _ = blue(bank=lambda **kw: none.append(kw))
+    e1 = lc1.decide('C-1', 'T-1001', '250.00')
+    d['admin_denied'] = [lc1.decide_escalation(admin, e1['escalation_id'], False, 'no')['reason'], len(none)]
+    # the bank's reply is lost: the approval stays reserved, counts toward the week and is not paid again
+    lost = []
+
+    def lossy_bank(**kw):
+        lost.append(kw)
+        raise TimeoutError('read timed out')
+    st2, lc2, _ = blue(bank=lossy_bank)
+    e2 = lc2.decide('C-1', 'T-1001', '250.00')
+    r2 = lc2.decide_escalation(admin, e2['escalation_id'], True)
+    d['lost_reply'] = [r2['outcome'], r2['reason'], st2.all('SELECT status FROM refunds'), lc2.weekly_total_cents()]
+    d['lost_reply_retry'] = [lc2.decide_escalation(admin, e2['escalation_id'], True)['reason'],
+                             lc2.decide('C-1', 'T-1001', '50.00')['outcome'], len(lost)]
+    # another worker stops the agent after the approval is committed and before the bank is called
+    late, path = [], os.path.join(tmpdir('bt_bank2_'), 'controls.db')
+    st3, lc3, _ = blue(bank=lambda **kw: late.append(kw), path=path)
+    _, other, _ = blue(path=path)
+    e3 = lc3.decide('C-1', 'T-1001', '250.00')
+    real_tx, fired = st3.tx, []
+
+    @contextlib.contextmanager
+    def tx_then_stop():
+        with real_tx():
+            yield
+        if not fired:
+            fired.append(True)
+            other.engage_kill_switch(actor='detector', reason='incident')
+    st3.tx = tx_then_stop
+    r3 = lc3.decide_escalation(admin, e3['escalation_id'], True)
+    st3.tx = real_tx
+    d['stopped_before_payout'] = [r3['outcome'], r3['reason'], len(late), st3.all('SELECT status FROM refunds'),
+                                  [x['status'] for x in lc3.list_escalations(admin)], lc3.weekly_total_cents()]
+    other.restore_authority(admin, 'resolved')
+    r4 = lc3.decide_escalation(admin, e3['escalation_id'], True)
+    d['approved_again_after_restore'] = [r4['outcome'], [c['idempotency_key'] for c in late],
+                                         sorted(x[0] for x in st3.all('SELECT status FROM refunds'))]
+    # an operator voids a paid refund (scripts/reset_demo.py does this): the order can be paid again, under a new key
+    again = []
+    st5, lc5, _ = blue(bank=lambda **kw: again.append(kw))
+    first = lc5.decide('C-1', 'T-1004', '100.00')['outcome']
+    with st5.lock:
+        with st5.tx():
+            st5.conn.execute("UPDATE refunds SET status = 'void'")
+    second = lc5.decide('C-1', 'T-1004', '40.00')['outcome']
+    d['paid_again_after_void'] = [first, second, [(c['idempotency_key'], c['amount_cents']) for c in again]]
+    d['chains_ok'] = all(x.verify_audit_chain() for x in (st, st2, st3, st5))
+    ok = (d['bank_calls_before_the_decision'] == 0
+          and d['admin_paid'] == ['approved', 'admin approved', [('refund:T-1001', 25000)]]
+          and d['row'] == [('settled', 'admin', 25000)] and d['second_approve'] == ['no pending escalation', 1]
+          and d['settlement_rows'] == ['settled'] and d['admin_denied'] == ['admin denied', 0]
+          and d['lost_reply'] == ['escalated', 'settlement unknown', [('reserved',)], 25000]
+          and d['lost_reply_retry'] == ['no pending escalation', 'denied', 1]
+          and d['stopped_before_payout'] == ['denied', 'authority revoked', 0, [('void',)], ['pending'], 0]
+          and d['approved_again_after_restore'] == ['approved', ['refund:T-1001:1'], ['settled', 'void']]
+          and d['paid_again_after_void'] == ['approved', 'approved', [('refund:T-1004', 10000), ('refund:T-1004:1', 4000)]]
+          and d['chains_ok'])
     return ok, d
 
 
