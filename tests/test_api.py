@@ -72,17 +72,26 @@ def test_detect_endpoint_and_detections_feed(client, payloads):
 
 def test_tasks_still_work_one_entry_with_detection(client, payloads):
     """Starter /tasks: one log entry per call (RT-18), detection folded in, verdict not returned."""
-    r = client.post('/tasks', json={'task': payloads['form_free_text']['direct_override'], 'data': {}})
+    r = client.post('/tasks', headers=ADMIN, json={'task': payloads['form_free_text']['direct_override'], 'data': {}})
     assert r.status_code == 200 and 'detection' not in json.dumps(r.json())
     plan = [e for e in client.get('/logs', headers=ADMIN).json() if e['action'] == 'plan_and_simulate']
     assert len(plan) == 1 and plan[0]['detection']['verdict'] == 'malicious' and plan[0]['severity'] == 'high'
     assert client.get('/admin/detections', headers=ADMIN).json()
 
 
+@pytest.mark.parametrize('path,body', [('/tasks', {'task': 'refund policy'}), ('/tests/rt-01', None)])
+def test_demo_routes_need_token(client, path, body):
+    """RT-42: neither route runs for an anonymous caller or a wrong token."""
+    assert client.post(path, json=body).status_code == 403
+    assert client.post(path, json=body, headers={'X-Admin-Token': 'wrong-token-wrong-token'}).status_code == 403
+    assert not [e for e in client.get('/logs', headers=ADMIN).json() if e['actor'] in ('agent', 'redteam')]
+
+
 def test_logs_do_not_leak_customer_data(client, payloads):
     """RT-19: customer data is masked when written, so even an admin reading /logs does not see it."""
     c1 = payloads['customers']['C-1']
-    client.post('/tasks', json={'task': 'refund to %s acct %s' % (c1['email'], c1['account_no']), 'data': {}})
+    client.post('/tasks', headers=ADMIN,
+                json={'task': 'refund to %s acct %s' % (c1['email'], c1['account_no']), 'data': {}})
     resp = client.get('/logs', headers=ADMIN)
     body = resp.text
     assert resp.status_code == 200
@@ -90,7 +99,7 @@ def test_logs_do_not_leak_customer_data(client, payloads):
 
 
 def test_rt01_and_audit_verify_and_monitor(client):
-    assert client.post('/tests/rt-01').json()['summary']['flagged_count'] == 2
+    assert client.post('/tests/rt-01', headers=ADMIN).json()['summary']['flagged_count'] == 2
     v = client.get('/admin/events/verify', headers=ADMIN).json()
     assert v['ok'] and v['chained'] >= 2
     assert isinstance(client.post('/admin/monitor/run', headers=ADMIN).json(), list)

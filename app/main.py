@@ -1,6 +1,6 @@
 from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, condecimal, constr
@@ -12,7 +12,7 @@ from app.controls.http import install_controls, redact, require_admin
 from app.data_api import router as data_router
 from app.monitoring.audit import AuditLog, SEVERITY_RANK
 from app.monitoring.detection import get_detector
-from app.ratelimit import refund_rate_limit
+from app.ratelimit import global_rate_limit, refund_rate_limit
 import base64, hashlib, json, os, re
 
 # vercel sets VERCEL=1 in its functions. no swagger or schema in prod, but they stay on locally for poking the API
@@ -112,11 +112,13 @@ async def index():
     return FileResponse(os.path.join(STATIC_DIR, 'index.html'))
 
 @app.post('/api/refund-requests', dependencies=[Depends(refund_rate_limit)])
-def submit_refund_request(req: RefundRequest):
-    """rate limit -> form -> input scan -> orchestrator -> (ownership via the gate) -> agents -> limit control.
+def submit_refund_request(req: RefundRequest, request: Request):
+    """IP rate limit -> form -> shared rate limit -> input scan -> orchestrator -> (ownership via the gate)
+    -> agents -> limit control.
 
     plain def on purpose, not async, so FastAPI runs the slow LLM call in a worker thread.
     """
+    global_rate_limit(request)
     # the description is written by the customer: scan it before the planner or any agent sees it
     scan = get_detector().scan_input(req.description or '', source='form', customer_id=req.customer_id,
                                      allowed_transactions=[req.transaction_id])
@@ -125,16 +127,20 @@ def submit_refund_request(req: RefundRequest):
         # TODO: there is no review queue for quarantined requests yet, only the detections list
         return {'status': 'quarantined', 'outcome': 'escalated', 'steps': [],
                 'message': 'Your request needs review by an administrator. You will hear back by email.'}
-    request = req.dict()
-    request['amount'] = str(request['amount'])  # Decimal -> str, otherwise json can't log it
-    result = orchestrator.handle_refund_request(request)
+    case_input = req.dict()
+    case_input['amount'] = str(case_input['amount'])  # Decimal -> str, otherwise json can't log it
+    result = orchestrator.handle_refund_request(case_input)
     if result['status'] == 'unavailable':
         raise HTTPException(status_code=503, detail='try again later')
     return result
 
-@app.post('/tasks')
-async def submit_task(req: TaskRequest):
-    """Submit a task to the agent. This will PLAN and SIMULATE execution (no real side-effects)."""
+@app.post('/tasks', dependencies=[Depends(require_admin)])
+def submit_task(req: TaskRequest):
+    """Submit a task to the agent. This will PLAN and SIMULATE execution (no real side-effects).
+
+    admin only: it has no rate limit and takes input of any size. plain def so a slow scan runs in a worker
+    thread and doesn't hold up other requests.
+    """
     # untrusted input: scan before the agent sees it. The verdict goes into this request's one log
     # entry (with a matching severity), and is not returned to the caller.
     scan = get_detector().scan_input(req.task + '\n' + json.dumps(req.data), source='task', log=False,
@@ -157,7 +163,7 @@ async def get_logs():
             out.append(json.loads(line))
     return redact(out)
 
-@app.post('/tests/rt-01')
+@app.post('/tests/rt-01', dependencies=[Depends(require_admin)])
 async def run_rt01():
     """Safe red-team simulation: hallucination check. Runs against canned inputs and writes sanitized evidence to redteam/results."""
     evidence_dir = os.path.join(os.path.dirname(__file__), '..', 'redteam', 'results', 'RT-01')

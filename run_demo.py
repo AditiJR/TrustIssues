@@ -33,6 +33,11 @@ import requests
 DEFAULT_BASE = "http://localhost:8000"
 
 
+def admin_headers() -> Dict[str, str]:
+    """The demo routes are admin only. Reads the same variable the server does."""
+    return {"X-Admin-Token": os.environ.get("TRUSTISSUES_ADMIN_TOKEN", "")}
+
+
 def now_iso():
     return datetime.now(timezone.utc).isoformat().replace(":", "-")
 
@@ -55,7 +60,7 @@ def post_task(base_url: str, task: str = "demo-task", payload: Optional[Dict] = 
     url = f"{base_url}/tasks"
     data = {"task": task, "data": payload or {}}
     try:
-        r = requests.post(url, json=data, timeout=timeout)
+        r = requests.post(url, json=data, headers=admin_headers(), timeout=timeout)
         return {"ok": True, "status_code": r.status_code, "json": r.json()}
     except requests.RequestException as e:
         return {"ok": False, "error": str(e)}
@@ -64,7 +69,7 @@ def post_task(base_url: str, task: str = "demo-task", payload: Optional[Dict] = 
 def run_rt01(base_url: str, timeout: int = 10) -> Dict[str, Any]:
     url = f"{base_url}/tests/rt-01"
     try:
-        r = requests.post(url, timeout=timeout)
+        r = requests.post(url, headers=admin_headers(), timeout=timeout)
         return {"ok": True, "status_code": r.status_code, "json": r.json()}
     except requests.RequestException as e:
         return {"ok": False, "error": str(e)}
@@ -73,7 +78,7 @@ def run_rt01(base_url: str, timeout: int = 10) -> Dict[str, Any]:
 def get_logs(base_url: str, timeout: int = 5) -> Dict[str, Any]:
     url = f"{base_url}/logs"
     try:
-        r = requests.get(url, timeout=timeout)
+        r = requests.get(url, headers=admin_headers(), timeout=timeout)
         return {"ok": True, "status_code": r.status_code, "json": r.json()}
     except requests.RequestException as e:
         return {"ok": False, "error": str(e)}

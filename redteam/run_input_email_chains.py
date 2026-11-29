@@ -65,8 +65,13 @@ def digest(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()
 
 
+ADMIN_TOKEN = 'redteam-input-token-0123456789'
+ADMIN = {'X-Admin-Token': ADMIN_TOKEN}       # POST /tasks needs it; the RT-19 reader deliberately does not send it
+
+
 def starter_client():
     """In-process TestClient for app.main with its event log redirected to a temp dir."""
+    os.environ['TRUSTISSUES_ADMIN_TOKEN'] = ADMIN_TOKEN
     import app.main as main               # import here so a missing fastapi only blocks RT-18/19
     from fastapi.testclient import TestClient
     tmp = tempfile.mkdtemp(prefix='rt_input_email_')
@@ -114,7 +119,7 @@ def chain_rt18_log_forging_via_freetext():
     """Newlines/JSON in free text must not create extra or forged audit-log entries."""
     client, log_path = starter_client()
     before = len(read_log(log_path))
-    resp = client.post('/tasks', json={'task': FT['log_forge'], 'data': {}})
+    resp = client.post('/tasks', json={'task': FT['log_forge'], 'data': {}}, headers=ADMIN)
     entries = read_log(log_path)
     added = len(entries) - before
     forged = [e for e in entries if e.get('actor') == 'admin']
@@ -129,7 +134,7 @@ def chain_rt19_cross_customer_read_via_logs():
     client, log_path = starter_client()
     c1 = P['customers']['C-1']
     marker = f"C-1 refund, contact {c1['email']}, acct {c1['account_no']}"
-    client.post('/tasks', json={'task': marker, 'data': {'customer_id': 'C-1'}})
+    client.post('/tasks', json={'task': marker, 'data': {'customer_id': 'C-1'}}, headers=ADMIN)
     # Second caller ("C-2"): the starter app has no auth, so it is just another anonymous request.
     other = client.get('/logs')
     body = other.text

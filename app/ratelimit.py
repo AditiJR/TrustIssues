@@ -118,14 +118,12 @@ def client_key(request):
     return 'ip:%s' % ip
 
 
-def check(key):
-    """None if the request may go on, else (bucket, limit, hits, retry_after seconds).
-
-    the IP goes first and the global counters only move for requests the IP limit let through, so one
-    flooding IP can't eat more of the global budget than its own share."""
+def check(buckets):
+    """count one request in each bucket, in order. None if it may go on, else
+    (bucket, limit, hits, retry_after seconds) for the first bucket that is full."""
     now = int(_now())
     store = get_rate_store()
-    for bucket, window, limit in ((key,) + PER_IP,) + GLOBAL:
+    for bucket, window, limit in buckets:
         start = now - now % window
         hits = store.hit(bucket, start)
         if bucket == 'global:minute' and hits == 1:
@@ -135,11 +133,9 @@ def check(key):
     return None
 
 
-def refund_rate_limit(request: Request):
-    """FastAPI dependency. runs before the endpoint, so a blocked request never reaches the scan or Claude."""
-    key = client_key(request)
+def _enforce(key, buckets):
     try:
-        blocked = check(key)
+        blocked = check(buckets)
     except Exception as e:                # fail closed, see the module docstring
         log_event('rate-limit', 'rate_limit_unavailable', severity='high', client=key, error=type(e).__name__)
         raise HTTPException(status_code=503, detail='try again later')
@@ -151,3 +147,16 @@ def refund_rate_limit(request: Request):
                   limit='ip' if bucket == key else bucket, max_requests=limit, retry_after=retry_after)
     raise HTTPException(status_code=429, headers={'Retry-After': str(retry_after)},
                         detail='Too many requests. Please try again in %d seconds.' % retry_after)
+
+
+def refund_rate_limit(request: Request):
+    """the per-IP limit. a FastAPI dependency, so it counts every request, valid form or not, and a blocked
+    request never reaches the scan or Claude."""
+    key = client_key(request)
+    _enforce(key, ((key,) + PER_IP,))
+
+
+def global_rate_limit(request: Request):
+    """the limits shared by everyone. the endpoint calls this itself, after the form has validated, so junk
+    that costs nothing can't use up the budget. it only runs for requests the IP limit let through."""
+    _enforce(client_key(request), GLOBAL)

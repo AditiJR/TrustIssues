@@ -106,6 +106,17 @@ def test_blocked_ip_does_not_use_up_the_global_budget(env, monkeypatch):
     assert post(client, '198.51.100.1').status_code == 200           # global has 2 left, not 0
 
 
+def test_invalid_forms_do_not_use_up_the_shared_budget(env, monkeypatch):
+    """RT-40: they still count against the sender's IP, but not against everyone else."""
+    client, _, _, _ = env
+    monkeypatch.setenv('VERCEL', '1')
+    for i in range(4):                                               # 12 junk forms from 4 IPs, global allows 5 a minute
+        codes = [client.post('/api/refund-requests', json={}, headers={'x-real-ip': '203.0.113.%d' % i}).status_code
+                 for _ in range(4)]
+        assert codes == [422, 422, 422, 429]
+    assert post(client, '198.51.100.1').status_code == 200
+
+
 def test_spoofed_headers_are_ignored_locally(env):
     client, _, _, _ = env
     codes = [post(client, None, **{'X-Forwarded-For': '10.0.0.%d' % i, 'X-Real-IP': '10.1.0.%d' % i}).status_code

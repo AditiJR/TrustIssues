@@ -86,7 +86,8 @@ class HttpControls(unittest.TestCase):
         self.assertEqual(self.refund(txn='T-1004', amount='100.00')['outcome'], 'denied')      # replay
 
     def test_logs_need_admin_and_are_redacted(self):
-        self.client.post('/tasks', json={'task': 'refund for c1.customer@shop.example.test, account 000111222333', 'data': {}})
+        self.client.post('/tasks', headers=ADMIN,
+                         json={'task': 'refund for c1.customer@shop.example.test, account 000111222333', 'data': {}})
         self.assertEqual(self.client.get('/logs').status_code, 403)
         self.assertEqual(self.client.get('/logs', headers={'X-Admin-Token': 'wrong'}).status_code, 403)
         r = self.client.get('/logs', headers=ADMIN)
