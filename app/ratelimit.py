@@ -22,6 +22,9 @@ from app.monitoring.audit import log_event
 
 # (window in seconds, max requests). constants in code, never from a request or the environment
 PER_IP = (60, 30)                        # generous, a whole team on one campus IP stays under it
+# without this one IP could burn the whole daily budget in about an hour and lock everyone out (RT-39).
+# 400 is a fifth of it, so it takes 5 IPs, and it's still about 80 requests each for a team of 5 on one IP
+PER_IP_DAY = (86400, 400)
 GLOBAL = (('global:minute', 60, 120),     # at most 2 planner calls a second, however many IPs
           ('global:day', 86400, 2000))    # and a ceiling on the daily Claude bill
 
@@ -64,10 +67,11 @@ class RateLimitStore:
             return self._count(_HIT, (bucket, window_start)).fetchone()[0]
 
     def cleanup(self, now):
+        # every daily bucket ends in ':day' (global:day and each IP's), so the hourly sweep has to skip them
         with self.lock:
-            self.conn.execute("DELETE FROM rate_counters WHERE bucket != 'global:day' AND window_start < ?",
+            self.conn.execute("DELETE FROM rate_counters WHERE bucket NOT LIKE '%:day' AND window_start < ?",
                               (now - MINUTE_ROWS_KEPT,))
-            self.conn.execute("DELETE FROM rate_counters WHERE bucket = 'global:day' AND window_start < ?",
+            self.conn.execute("DELETE FROM rate_counters WHERE bucket LIKE '%:day' AND window_start < ?",
                               (now - DAY_ROWS_KEPT,))
 
     def close(self):
@@ -143,17 +147,19 @@ def _enforce(key, buckets):
         return
     bucket, limit, hits, retry_after = blocked
     if hits == limit + 1:                 # once per bucket per window, so a flood can't flood the log too
+        label = 'ip' if bucket == key else 'ip:day' if bucket == key + ':day' else bucket
         log_event('rate-limit', 'rate_limited', severity='medium', client=key,
-                  limit='ip' if bucket == key else bucket, max_requests=limit, retry_after=retry_after)
+                  limit=label, max_requests=limit, retry_after=retry_after)
     raise HTTPException(status_code=429, headers={'Retry-After': str(retry_after)},
                         detail='Too many requests. Please try again in %d seconds.' % retry_after)
 
 
 def refund_rate_limit(request: Request):
-    """the per-IP limit. a FastAPI dependency, so it counts every request, valid form or not, and a blocked
-    request never reaches the scan or Claude."""
+    """the per-IP limits, per minute then per day. a FastAPI dependency, so it counts every request, valid form
+    or not, and a blocked request never reaches the scan or Claude. a request the minute limit blocks
+    doesn't count toward the day, so a burst of blocked requests doesn't eat the day allowance."""
     key = client_key(request)
-    _enforce(key, ((key,) + PER_IP,))
+    _enforce(key, ((key,) + PER_IP, (key + ':day',) + PER_IP_DAY))
 
 
 def global_rate_limit(request: Request):

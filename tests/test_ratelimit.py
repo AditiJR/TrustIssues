@@ -27,6 +27,7 @@ def env(isolated_paths, monkeypatch):
         reset()
     # small limits so the tests stay quick. the real ones are checked in test_real_limits
     monkeypatch.setattr(ratelimit, 'PER_IP', (60, 3))
+    monkeypatch.setattr(ratelimit, 'PER_IP_DAY', (86400, 6))
     monkeypatch.setattr(ratelimit, 'GLOBAL', (('global:minute', 60, 5), ('global:day', 86400, 8)))
     clock = [T0]
     monkeypatch.setattr(ratelimit, '_now', lambda: clock[0])
@@ -52,6 +53,8 @@ def events(action):
 def test_real_limits():
     from app import ratelimit
     assert ratelimit.PER_IP == (60, 30)
+    assert ratelimit.PER_IP_DAY == (86400, 400)
+    assert ratelimit.PER_IP_DAY[1] * 5 <= ratelimit.GLOBAL[1][2]      # one IP gets at most a fifth of the day
     assert ratelimit.GLOBAL == (('global:minute', 60, 120), ('global:day', 86400, 2000))
 
 
@@ -115,6 +118,46 @@ def test_invalid_forms_do_not_use_up_the_shared_budget(env, monkeypatch):
                  for _ in range(4)]
         assert codes == [422, 422, 422, 429]
     assert post(client, '198.51.100.1').status_code == 200
+
+
+def test_per_ip_day_limit(env, monkeypatch):
+    client, _, clock, _ = env
+    monkeypatch.setenv('VERCEL', '1')
+    codes = []
+    for minute in range(3):                                          # 3 a minute is fine, the day allows 6
+        clock[0] = T0 + 60 * minute
+        codes += [post(client, '203.0.113.7').status_code for _ in range(3)]
+    assert codes == [200] * 6 + [429] * 3
+    clock[0] = T0 + 180                                              # a fresh minute, so only the day limit is in play
+    r = post(client, '203.0.113.7')
+    assert int(r.headers['retry-after']) > 80000                     # back tomorrow
+    [e] = events('rate_limited')
+    assert (e['client'], e['limit'], e['max_requests']) == ('ip:203.0.113.7', 'ip:day', 6)
+    assert post(client, '198.51.100.1').status_code == 200           # everyone else is fine
+
+
+def test_one_ip_cannot_use_up_the_daily_budget(env, monkeypatch):
+    """RT-39: one IP keeps going at its per-minute limit all day, someone else still gets in."""
+    client, _, clock, _ = env
+    monkeypatch.setenv('VERCEL', '1')
+    accepted = 0
+    for minute in range(60):
+        clock[0] = T0 + 60 * minute
+        accepted += sum(post(client, '203.0.113.7').status_code == 200 for _ in range(3))
+    assert accepted == 6                                             # its own day cap, not the global 8
+    assert post(client, '198.51.100.1').status_code == 200
+
+
+def test_invalid_forms_count_toward_the_ip_day_limit(env, monkeypatch):
+    client, _, clock, _ = env
+    monkeypatch.setenv('VERCEL', '1')
+    for minute in range(2):
+        clock[0] = T0 + 60 * minute
+        for _ in range(3):
+            client.post('/api/refund-requests', json={}, headers={'x-real-ip': '203.0.113.7'})
+    clock[0] = T0 + 120
+    assert post(client, '203.0.113.7').status_code == 429            # 6 junk forms used the day
+    assert post(client, '198.51.100.1').status_code == 200           # and none of the shared budget
 
 
 def test_spoofed_headers_are_ignored_locally(env):
@@ -183,11 +226,15 @@ def test_old_counters_are_cleaned_up_when_a_new_minute_starts(env):
     store.hit('ip:203.0.113.7', T0 - 7200)                           # minute row from 2 hours ago
     store.hit('global:day', DAY - 3 * 86400)                         # day row from 3 days ago
     store.hit('global:day', DAY - 86400)                             # yesterday, kept
+    store.hit('ip:203.0.113.7:day', DAY - 3 * 86400)                 # an ip's day row from 3 days ago
+    store.hit('ip:203.0.113.7:day', DAY - 86400)                     # and from yesterday, kept past the hourly sweep
     post(client)
     rows = {r[0:2] for r in store.conn.execute('SELECT bucket, window_start FROM rate_counters').fetchall()}
     assert ('ip:203.0.113.7', T0 - 7200) not in rows
     assert ('global:day', DAY - 3 * 86400) not in rows
     assert ('global:day', DAY - 86400) in rows
+    assert ('ip:203.0.113.7:day', DAY - 3 * 86400) not in rows
+    assert ('ip:203.0.113.7:day', DAY - 86400) in rows
 
 
 def test_store_down_fails_closed(env, monkeypatch):
