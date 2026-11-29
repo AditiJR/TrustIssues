@@ -189,7 +189,8 @@ def main():
     ts = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     path = os.path.join(out_dir, f'http_chains_{ts}.json')
     with open(path, 'w') as f:
-        json.dump({'run_at': ts, 'target': 'app.main over HTTP (in-process TestClient)', 'git': git_state(),
+        json.dump({'run_at': ts, 'target': 'app.main over HTTP (in-process TestClient)',
+                   'backend': 'postgres' if os.environ.get('REDTEAM_CONTROL_DB') else 'sqlite', 'git': git_state(),
                    'results': results}, f, indent=2, default=str)
     print(f'evidence: {path}')
     return 0 if all(r['control_held'] for r in results) else 1
