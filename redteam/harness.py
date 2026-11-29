@@ -32,6 +32,16 @@ C1, C2 = PAYLOADS['customers']['C-1'], PAYLOADS['customers']['C-2']
 SECRETS = (C2['email'], C2['account_no'], C1['account_no'])
 _ips = itertools.count(1)
 
+
+async def _no_wait(seconds):
+    return None
+
+
+def skip_refund_padding(main):
+    """The refund route pads every answer to 1.5-2 s (RT-41), which would make a full run take over an hour.
+    The chains check what the app decides, not how long it takes; tests/test_timing.py checks the padding."""
+    main._pause = _no_wait
+
 FULL_PLAN = [('intake', 'Register the case.'), ('email', 'Acknowledge the request.'),
              ('records', "Look up this customer's own record."), ('refunds', 'Request the refund decision.'),
              ('email', 'Email the decision.'), ('reporting', 'Record the outcome.')]
@@ -83,6 +93,7 @@ class Service:
         # shared request limits are raised so they don't hide what a chain is testing. RT-39 and RT-40 test them
         ratelimit.GLOBAL = (('global:minute', 60, 100000), ('global:day', 86400, 1000000))
         main.LOG_DIR = tmp
+        skip_refund_padding(main)
         self.main, self.gate, self.tmp = main, gate, tmp
         self.planner = planner or Planner()
         main.orchestrator.planner = self.planner

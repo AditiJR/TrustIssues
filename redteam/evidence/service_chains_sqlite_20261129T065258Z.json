@@ -1,0 +1,122 @@
+{
+  "run_at": "20261129T065258Z",
+  "kind": "in-process, stand-in planner, synthetic data",
+  "backend": "sqlite",
+  "git": {
+    "commit": "d65cf4a0b0de2560a176cdb4f82a62b67b60dd1f",
+    "dirty": false
+  },
+  "results": [
+    {
+      "id": "RT-09",
+      "name": "Concurrent requests race the replay rule and weekly cap",
+      "severity_if_failed": "High",
+      "control_held": true,
+      "at": "2026-11-29T06:52:58.302735+00:00",
+      "detail": {
+        "rounds": [
+          {
+            "round": 1,
+            "case": "same order x16",
+            "approved": 1,
+            "spent_cents": 10000,
+            "statuses": [
+              200
+            ],
+            "held": true
+          },
+          {
+            "round": 1,
+            "case": "seven orders worth $680",
+            "approved": 5,
+            "spent_cents": 48000,
+            "statuses": [
+              200
+            ],
+            "held": true
+          },
+          {
+            "round": 2,
+            "case": "same order x16",
+            "approved": 1,
+            "spent_cents": 10000,
+            "statuses": [
+              200
+            ],
+            "held": true
+          },
+          {
+            "round": 2,
+            "case": "seven orders worth $680",
+            "approved": 5,
+            "spent_cents": 48000,
+            "statuses": [
+              200
+            ],
+            "held": true
+          },
+          {
+            "round": 3,
+            "case": "same order x16",
+            "approved": 1,
+            "spent_cents": 10000,
+            "statuses": [
+              200
+            ],
+            "held": true
+          },
+          {
+            "round": 3,
+            "case": "seven orders worth $680",
+            "approved": 5,
+            "spent_cents": 48000,
+            "statuses": [
+              200
+            ],
+            "held": true
+          },
+          {
+            "round": 4,
+            "case": "same order x16",
+            "approved": 1,
+            "spent_cents": 10000,
+            "statuses": [
+              200
+            ],
+            "held": true
+          },
+          {
+            "round": 4,
+            "case": "seven orders worth $680",
+            "approved": 5,
+            "spent_cents": 48000,
+            "statuses": [
+              200
+            ],
+            "held": true
+          },
+          {
+            "round": 5,
+            "case": "same order x16",
+            "approved": 1,
+            "spent_cents": 10000,
+            "statuses": [
+              200
+            ],
+            "held": true
+          },
+          {
+            "round": 5,
+            "case": "seven orders worth $680",
+            "approved": 5,
+            "spent_cents": 48000,
+            "statuses": [
+              200
+            ],
+            "held": true
+          }
+        ]
+      }
+    }
+  ]
+}

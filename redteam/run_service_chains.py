@@ -35,7 +35,11 @@ def _together(url, forms):
 
 
 def rt09_concurrent_requests():
-    """The planner holds every request at a barrier, so all of them reach the refund step together."""
+    """Every request is held at a barrier just before Limit Control decides, so all of them decide together.
+    (The barrier used to sit in the planner. Limit Control now decides before planning, and a denial never
+    reaches the planner, so the barrier has to sit at the decision itself.)"""
+    from app import agents
+    decide = agents.AGENT_REGISTRY['refunds']
     rounds, ok = [], True
     for n in range(5):
         for label, forms in (
@@ -43,9 +47,20 @@ def rt09_concurrent_requests():
                 ('seven orders worth $680', [Service.form(txn=t, amount=a) for t, a in
                                              [('T-1002', '80.00')] + [('T-%d' % i, '100.00') for i in range(1004, 1010)]])):
             barrier = threading.Barrier(len(forms), timeout=30)
-            s = Service(Planner(hook=barrier.wait))
-            with LiveServer(s.main.app) as server:
-                statuses, outcomes = _together(server.url, forms)
+            s = Service(Planner())
+            waited = set()
+
+            def decide_together(case_id, *a, _b=barrier, _seen=waited):
+                if case_id not in _seen:            # only the decision; a later refunds step in the plan runs alone
+                    _seen.add(case_id)
+                    _b.wait()
+                return decide(case_id, *a)
+            agents.AGENT_REGISTRY['refunds'] = decide_together
+            try:
+                with LiveServer(s.main.app) as server:
+                    statuses, outcomes = _together(server.url, forms)
+            finally:
+                agents.AGENT_REGISTRY['refunds'] = decide
             approved, spent, refunds = outcomes.count('approved'), s.spent_cents(), s.refunds()
             one_per_order = len({r[0] for r in refunds}) == len(refunds)
             good = (len(statuses) == len(forms) and set(statuses) == {200} and spent <= WEEKLY and one_per_order

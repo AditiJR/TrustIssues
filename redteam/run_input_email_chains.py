@@ -82,6 +82,8 @@ def starter_client():
     from fastapi.testclient import TestClient
     tmp = tempfile.mkdtemp(prefix='rt_input_email_')
     main.LOG_DIR = tmp
+    from harness import skip_refund_padding
+    skip_refund_padding(main)
     return TestClient(main.app), os.path.join(tmp, 'events.jsonl')
 
 

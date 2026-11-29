@@ -66,3 +66,16 @@ In RT-45 the scan missed 6 of 9 variants. No over-limit request was approved, be
 - **RT-44 fixed:** more than 30 bad tokens in 15 minutes locks that address out of every admin route for an hour.
   Side effect: the lockout includes the right token, so on a shared IP someone guessing can lock out the real admin.
 - Still failing: RT-35 to RT-38, RT-41, RT-45.
+
+## Retest after Sargis's RT-41 fix (`6bee2e2`, blue-sargis)
+
+6 of 11 held. Evidence: `evidence/defense_probes_20261129T065408Z.json`.
+
+- **RT-41 fixed:** Limit Control now decides before the planner runs, so a denial skips the planner whether or
+  not the customer owns the order. Every answer from the refund route is also padded to 1.5 to 2 s.
+- Trade-off: a refund within limits is now approved before the plan is checked. When a hijacked plan is
+  rejected, the case stops (no steps, no mail) and goes to the review queue, but that refund already exists.
+  RT-21 now checks exactly that: at most the one refund Limit Control approved, on the customer's own order.
+- Red chains changed to match: RT-09 holds its barrier at the decision instead of the planner, and RT-25 starts
+  with an escalated case instead of a denied one, since a denial no longer stores its text as case history.
+- Still failing: RT-35 to RT-38, RT-45.

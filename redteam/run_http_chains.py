@@ -47,6 +47,8 @@ def setup():
     from fastapi.testclient import TestClient
     from app.controls import gate
     import app.main as main
+    from harness import skip_refund_padding
+    skip_refund_padding(main)
     gate._reset_for_tests()
     if os.environ.get('REDTEAM_CONTROL_DB'):
         # start from an empty database, like the other chains: leftovers (a spent weekly cap, counters from

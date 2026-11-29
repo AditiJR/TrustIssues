@@ -50,6 +50,8 @@ def fresh():
     from app import casework, ratelimit
     from app.controls import gate
     import app.main as main
+    from harness import skip_refund_padding
+    skip_refund_padding(main)
     for reset in (gate._reset_for_tests, casework._reset_for_tests, ratelimit._reset_for_tests):
         reset()
     ratelimit._now = time.time
