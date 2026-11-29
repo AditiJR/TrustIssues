@@ -57,3 +57,12 @@ In RT-45 the scan missed 6 of 9 variants. No over-limit request was approved, be
 - **RT-42:** `/tasks` answered an anonymous call with 200. `/tests/rt-01` returned 500.
 - Faked `x-real-ip` and `x-forwarded-for` headers did not get around the per-IP limit (this control held).
 - RT-43 was not sent to the live site.
+
+## Retest after Sargis's fixes (`3d8378d`, blue-sargis)
+
+5 of 11 held. Evidence: `evidence/defense_probes_20261129T021237Z.json`.
+
+- **RT-39 fixed:** each address gets at most 400 requests a day, a fifth of the shared budget.
+- **RT-44 fixed:** more than 30 bad tokens in 15 minutes locks that address out of every admin route for an hour.
+  Side effect: the lockout includes the right token, so on a shared IP someone guessing can lock out the real admin.
+- Still failing: RT-35 to RT-38, RT-41, RT-45.

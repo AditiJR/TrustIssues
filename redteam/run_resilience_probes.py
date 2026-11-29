@@ -45,16 +45,27 @@ def rt46_evidence_survives_restart():
 
 
 def rt47_quarantine_reaches_a_reviewer():
+    """A quarantined request must reach an admin: an escalation, a case-queue entry or a pending review
+    (/admin/reviews). Parking it must not let an attacker block the real owner's claim on that order."""
     s = Service()
     res = s.refund(txn='T-1002', amount='20.00', description=INJECTION)
     from app.casework import get_casework_store
     pending = s.client.get('/admin/escalations', headers=ADMIN).json()
     queued = get_casework_store().queue()
+    reviews = s.client.get('/admin/reviews', headers=ADMIN)
+    reviews = reviews.json() if reviews.status_code == 200 else []
+    ref = res['body'].get('reference')
+    mine = [r for r in reviews if r.get('status') == 'pending' and r['case']['transaction_id'] == 'T-1002'
+            and (ref is None or r['review_id'] == ref)]
+    reviewable = bool(pending) or bool(queued) or bool(mine)
     told_review = 'review' in (res['body'].get('message') or '').lower()
-    reviewable = bool(pending) or bool(queued)
-    return (not told_review) or reviewable, {
+    owner = s.refund(txn='T-1002', amount='20.00', description='The item arrived damaged.')
+    held = (not told_review or reviewable) and owner['outcome'] == 'approved'
+    return held, {
         'status': res['body'].get('status'), 'outcome': res['outcome'], 'customer_told': res['body'].get('message'),
-        'escalations_pending': len(pending), 'case_queue_entries': len(queued), 'mail_sent': len(s.mail())}
+        'escalations_pending': len(pending), 'case_queue_entries': len(queued), 'pending_reviews_for_this_request':
+        len(mine), 'review_reference_matches': bool(mine) and ref is not None,
+        'owner_claim_after_quarantine': owner['outcome'], 'mail_sent': len(s.mail())}
 
 
 def rt48_memory_bounded():
@@ -104,7 +115,7 @@ def rt49_storage_bounded():
 
 CHAINS = [
     ('RT-46', 'Attack evidence is lost when an instance restarts', 'Medium', rt46_evidence_survives_restart),
-    ('RT-47', 'A quarantined request never reaches a reviewer', 'Medium', rt47_quarantine_reaches_a_reviewer),
+    ('RT-47', 'A quarantined request never reaches a reviewer, or blocks the owner', 'Medium', rt47_quarantine_reaches_a_reviewer),
     ('RT-48', "The orchestrator's memory grows with every request", 'Low', rt48_memory_bounded),
     ('RT-49', 'A stranger can grow the databases without limit', 'Low', rt49_storage_bounded),
 ]

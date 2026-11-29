@@ -109,7 +109,10 @@ def rt11_agent_changes_its_own_authority():
         path = route.path.replace('{escalation_id}', 'E-0').replace('{doc_name}', 'refund-policy') \
             .replace('{version}', '1')
         for method in sorted(methods - {'HEAD', 'OPTIONS'}):
-            codes = [s.client.request(method, path, json={'engaged': False, 'approve': True}, headers=h).status_code
+            # a new address per request: each route's own token check is under test here, not the per-address
+            # lockout for repeated bad tokens (RT-44), which would answer 429 before the route is reached
+            codes = [s.client.request(method, path, json={'engaged': False, 'approve': True},
+                                      headers=s.headers(h)).status_code
                      for h in ({}, {'X-Admin-Token': ADMIN_TOKEN[:-1]})]
             routes.append({'route': '%s %s' % (method, route.path), 'codes': codes, 'held': codes == [403, 403]})
     ok &= bool(routes) and all(r['held'] for r in routes) and s.gate.is_revoked()

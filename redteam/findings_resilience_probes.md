@@ -38,3 +38,17 @@ Run with `python redteam/run_resilience_probes.py`. In-process, stand-in planner
 - **Limits:** measured on SQLite. Postgres usually stores the same rows with more overhead. The 512 MB pass line is an
   assumption: check the storage limit of the Neon plan. The audit table should be kept, so the fix is a lower daily
   limit or retention for the other tables, not deleting audit rows.
+
+## Retest after Sargis's fixes (`3d8378d`, blue-sargis)
+
+| ID | Result | Fix |
+|---|---|---|
+| RT-46 | Still fails | Not attempted |
+| RT-47 | Fixed | Review queue, `/admin/reviews` |
+| RT-48 | Fixed | Case leaves memory when done |
+| RT-49 | Still fails | Not attempted |
+
+RT-47 now also checks that parking a request does not block the real owner's claim on that order (it did not).
+The new check was confirmed to fail with the review queue removed, and with quarantined requests parked as an
+escalation. Evidence: `evidence/resilience_probes_sqlite_20261129T021206Z.json`,
+`evidence/resilience_probes_postgres_20261129T021239Z.json`.

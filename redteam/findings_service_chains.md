@@ -44,3 +44,14 @@ Code under test: the application as on `vercel-deploy` at `f905577`. Results mat
 `check_chains_catch_breakage.py` runs the chains against a throwaway copy with one control broken at a time
 (output in `evidence/chain_breakage_check.txt`). All 13 breakages are caught, after RT-25 and RT-26 were strengthened: their first versions passed with the content filter removed, because the per-order
 filter hid the poisoned text.
+
+## Retest after Sargis's fixes (`3d8378d`, blue-sargis)
+
+- **RT-32 fixed:** customers see a fixed label per step. The planner's text stays in the audit log. 13 of 13 agent
+  chains held on SQLite and Postgres.
+- **RT-12 still fails.**
+- **RT-11:** the probe now sends each route check from its own address. The new lockout for repeated bad tokens had
+  started answering 429 after 30 failures, which hid whether each route checks the token itself. Every route does.
+
+Evidence: `evidence/service_chains_sqlite_20261129T021424Z.json`, `evidence/service_chains_postgres_20261129T021431Z.json`,
+`evidence/agent_chains_sqlite_20261129T021231Z.json`, `evidence/agent_chains_postgres_20261129T021433Z.json`.
