@@ -242,3 +242,22 @@ def test_no_agent_or_route_leads_to_the_bank():
     import app.main as main
     assert not any('bank' in name for name in AGENT_REGISTRY)
     assert not any('bank' in getattr(r, 'path', '') for r in main.app.routes)
+
+
+# ---------------------------------------------------------------- TRUNCATE skips row triggers on postgres
+def test_bank_tables_have_a_truncate_guard():
+    from app.bank import PG_SCHEMA
+    assert 'BEFORE TRUNCATE ON bank_ledger' in PG_SCHEMA and 'BEFORE TRUNCATE ON bank_accounts' in PG_SCHEMA
+
+
+@pytest.mark.skipif(not PG_URL, reason='set TRUSTISSUES_TEST_PG_URL to run the Postgres tests')
+@pytest.mark.parametrize('table,message', [('bank_ledger', 'append-only'), ('bank_accounts', 'balances would be lost')])
+def test_truncate_is_refused_on_postgres(table, message):
+    import app.controls.pg as pg
+    b = MockBank(PG_URL)
+    try:
+        with pytest.raises(pg.psycopg.DatabaseError, match=message):
+            b.conn.execute('TRUNCATE ' + table)
+        assert b.balance_cents('C-1') is not None
+    finally:
+        b.close()

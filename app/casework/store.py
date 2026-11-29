@@ -75,6 +75,16 @@ END $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS review_queue_guard ON review_queue;
 CREATE TRIGGER review_queue_guard BEFORE UPDATE OR DELETE ON review_queue
   FOR EACH ROW EXECUTE FUNCTION review_queue_guard();
+-- TRUNCATE skips row-level triggers, so each table gets a statement-level one too (same as Blake's audit table).
+-- review_queue uses the plain function: the guard reads OLD, and a statement-level trigger has no row
+DROP TRIGGER IF EXISTS mailbox_no_truncate ON mailbox;
+CREATE TRIGGER mailbox_no_truncate BEFORE TRUNCATE ON mailbox FOR EACH STATEMENT EXECUTE FUNCTION casework_append_only();
+DROP TRIGGER IF EXISTS decisions_no_truncate ON decision_records;
+CREATE TRIGGER decisions_no_truncate BEFORE TRUNCATE ON decision_records
+  FOR EACH STATEMENT EXECUTE FUNCTION casework_append_only();
+DROP TRIGGER IF EXISTS review_queue_no_truncate ON review_queue;
+CREATE TRIGGER review_queue_no_truncate BEFORE TRUNCATE ON review_queue
+  FOR EACH STATEMENT EXECUTE FUNCTION casework_append_only();
 """
 
 DEFAULT_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'logs', 'casework.db'))

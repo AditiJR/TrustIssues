@@ -65,7 +65,7 @@ def test_kill_switch_before_the_request_stops_the_planner_and_every_step(env):
     assert planner.calls == []                      # revoking stops the planner, not just the refund
 
 
-def test_kill_switch_engaged_mid_case_stops_the_remaining_steps_and_no_refund_is_issued(env, monkeypatch):
+def test_kill_switch_engaged_mid_case_stops_the_remaining_steps(env, monkeypatch):
     client, _, gate, main = env
     from app import agents
 
@@ -75,12 +75,15 @@ def test_kill_switch_engaged_mid_case_stops_the_remaining_steps_and_no_refund_is
 
     monkeypatch.setitem(agents.AGENT_REGISTRY, 'intake', intake_then_revoke)
     body = client.post('/api/refund-requests', json=form()).json()
-    assert body['status'] == 'halted' and body['outcome'] == 'denied'
+    # limit control decides before planning (RT-41), so the refund was approved before intake hit the switch
+    assert body['status'] == 'halted' and body['outcome'] == 'approved'
     events = [e for e in client.get('/admin/events?case_id=%s' % body['case_id'], headers=ADMIN).json()
               if e['action'] == 'step_start']
-    assert [e['agent'] for e in events] == ['intake']            # records and refunds never started
+    assert [e['agent'] for e in events] == ['intake']            # nothing ran after the revoke
     audit = client.get('/admin/audit', headers=ADMIN).json()['entries']
-    assert not [e for e in audit if e['kind'] == 'refund_decision' and e['outcome'] == 'approved']
+    approved = [e for e in audit if e['kind'] == 'refund_decision' and e['outcome'] == 'approved']
+    revoked = [e for e in audit if e['kind'] == 'kill_switch']
+    assert len(approved) == 1 and approved[0]['seq'] < revoked[0]['seq']   # decided before, nothing after
 
 
 def test_every_denial_looks_the_same_whether_or_not_the_pair_is_owned(env):

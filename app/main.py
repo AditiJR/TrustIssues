@@ -17,7 +17,7 @@ from app.monitoring.audit import AuditLog, SEVERITY_RANK
 from app.monitoring.detection import get_detector
 from app.ratelimit import (admin_lock_remaining, client_key, global_rate_limit, is_admin_path, record_admin_failure,
                            refund_rate_limit)
-import base64, hashlib, json, os, re
+import asyncio, base64, hashlib, json, os, random, re, time
 
 # vercel sets VERCEL=1 in its functions. no swagger or schema in prod, but they stay on locally for poking the API
 ON_VERCEL = bool(os.environ.get('VERCEL'))
@@ -73,6 +73,29 @@ SECURITY_HEADERS = {
 
 # swagger loads its js and css from a cdn, so the strict CSP would blank it. only matters locally, prod has no docs
 _DOCS_PATHS = () if ON_VERCEL else ('/docs', '/docs/oauth2-redirect', '/redoc')
+
+
+# RT-41: every answer from the refund route takes at least this long, plus a random bit on top. a denial is
+# fast and a planner run takes about 3 s, so without this, timing could still split fast answers apart.
+# the wait is an asyncio sleep after the handler is done: no worker thread and no db connection held,
+# just the open request. on vercel it does keep the function running, so it's billed time
+REFUND_PATH = '/api/refund-requests'
+MIN_RESPONSE_SECONDS = 1.5
+RESPONSE_JITTER_SECONDS = 0.5
+_jitter = random.SystemRandom()
+_pause = asyncio.sleep                     # tests swap this out
+
+
+@app.middleware('http')
+async def steady_refund_timing(request, call_next):
+    if request.url.path != REFUND_PATH or request.method != 'POST':
+        return await call_next(request)
+    started = time.monotonic()
+    response = await call_next(request)
+    wait = MIN_RESPONSE_SECONDS + _jitter.uniform(0, RESPONSE_JITTER_SECONDS) - (time.monotonic() - started)
+    if wait > 0:
+        await _pause(wait)
+    return response
 
 
 # defined before security_headers on purpose: starlette makes the last one registered the outermost, so the

@@ -81,3 +81,25 @@ def test_path_follows_the_control_store(monkeypatch, tmp_path):
     assert db_path() == os.path.join(str(tmp_path), 'casework.db')
     monkeypatch.setenv('TRUSTISSUES_CASEWORK_DB', str(tmp_path / 'other.db'))
     assert db_path() == str(tmp_path / 'other.db')
+
+
+# ---------------------------------------------------------------- TRUNCATE skips row triggers on postgres
+CASEWORK_APPEND_ONLY = ('mailbox', 'decision_records', 'review_queue')
+
+
+def test_every_append_only_table_has_a_truncate_guard():
+    from app.casework.store import PG_SCHEMA
+    for table in CASEWORK_APPEND_ONLY:
+        assert 'BEFORE TRUNCATE ON %s' % table in PG_SCHEMA
+
+
+@pytest.mark.skipif(not PG_URL, reason='set TRUSTISSUES_TEST_PG_URL to run the Postgres tests')
+@pytest.mark.parametrize('table', CASEWORK_APPEND_ONLY)
+def test_truncate_is_refused_on_postgres(table):
+    import app.controls.pg as pg
+    s = CaseworkStore(PG_URL)
+    try:
+        with pytest.raises(pg.psycopg.DatabaseError, match='append-only'):
+            s.conn.execute('TRUNCATE ' + table)
+    finally:
+        s.close()

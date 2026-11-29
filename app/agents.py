@@ -16,8 +16,11 @@ def refunds_agent(case_id: str, task: str, case: dict) -> dict:
     scope = case.get('scope')
     if scope is None:
         return {'status': 'error', 'output': 'No case scope, so no decision was requested.'}
-    if case.get('decision') is not None:      # a plan that lists refunds twice must not request twice
-        return {'status': 'ok', 'output': 'A decision was already recorded for this case.'}
+    decision = case.get('decision')
+    if decision is not None:                  # decided before planning (RT-41), and a second ask must not request twice
+        if decision.get('reason') == gate.UNAVAILABLE:
+            return {'status': 'error', 'output': 'The decision could not be recorded.'}
+        return {'status': 'ok', 'output': f"Decision: {decision['outcome']} (reference {decision['decision_id']})."}
     req = case['request']
     decision = gate.request_refund(scope, req['amount'], req['reason'], req.get('description'))
     case['decision'] = decision
