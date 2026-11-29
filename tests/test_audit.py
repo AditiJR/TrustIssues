@@ -94,3 +94,41 @@ def test_module_shortcut_follows_env(isolated_paths):
 
 def test_redact_handles_odd_types():
     assert redact({'a': (1, 2), 'b': None, 'c': object.__name__})['a'] == [1, 2]
+
+
+def test_unreachable_postgres_falls_back_to_the_file(isolated_paths, monkeypatch):
+    """If the database is down the request must still be logged somewhere, and the log must say why."""
+    from app.monitoring import audit
+    monkeypatch.delenv('TRUSTISSUES_EVENT_LOG', raising=False)
+    monkeypatch.setenv('DATABASE_URL', 'postgresql://nobody@127.0.0.1:1/none')
+    monkeypatch.setenv('TRUSTISSUES_LOG_DIR', str(isolated_paths))
+    audit._default = None
+    try:
+        log = audit.get_audit_log()
+        log.log('detector', 'attack_detected', severity='high')
+        assert not getattr(log, 'is_postgres', False)
+        assert log.path == str(isolated_paths / 'events.jsonl')
+        assert [e['action'] for e in log.read()] == ['event_log_store_unavailable', 'attack_detected']
+        assert audit.get_audit_log() is log             # not retried on every call
+    finally:
+        audit._default = None
+
+
+def test_windows_lock_path(audit, monkeypatch):
+    """Windows has no fcntl. The writer must still take a cross-process lock (msvcrt.locking) around each append."""
+    from app.monitoring import audit as mod
+    calls = []
+
+    class FakeMsvcrt:
+        LK_LOCK, LK_UNLCK = 1, 0
+
+        @staticmethod
+        def locking(fd, mode, n):
+            calls.append(mode)
+
+    monkeypatch.setattr(mod, 'fcntl', None)
+    monkeypatch.setattr(mod, 'msvcrt', FakeMsvcrt)
+    audit.log('test', 'one')
+    audit.log('test', 'two')
+    assert calls == [1, 0, 1, 0]
+    assert audit.verify()['ok'] and audit.verify()['chained'] == 2

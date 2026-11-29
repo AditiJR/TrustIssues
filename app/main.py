@@ -13,7 +13,7 @@ from app.casework.admin import router as review_router
 from app.controls import gate
 from app.controls.http import install_controls, redact, require_admin
 from app.data_api import router as data_router
-from app.monitoring.audit import AuditLog, SEVERITY_RANK
+from app.monitoring.audit import AuditLog, SEVERITY_RANK, event_log_target, get_audit_log
 from app.monitoring.detection import get_detector
 from app.ratelimit import (admin_lock_remaining, client_key, global_rate_limit, is_admin_path, record_admin_failure,
                            refund_rate_limit)
@@ -152,7 +152,11 @@ app.include_router(review_router)
 
 
 def event_log():
-    """The shared hash-chained audit log, in LOG_DIR (read at call time so tests can redirect it)."""
+    """The shared hash-chained audit log. In Postgres when DATABASE_URL is set, so it survives a Vercel restart
+    and holds the same chain the detector writes to (RT-46). Otherwise the file in LOG_DIR (read at call time so
+    tests can redirect it)."""
+    if event_log_target()[0] == 'postgres':
+        return get_audit_log()
     return AuditLog(os.path.join(LOG_DIR, 'events.jsonl'))
 
 

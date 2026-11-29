@@ -35,7 +35,9 @@ def require_admin(request: Request, x_admin_token: Optional[str] = Header(None))
           and isinstance(x_admin_token, str) and x_admin_token.isascii()
           and hmac.compare_digest(x_admin_token.encode('ascii'), expected.encode('ascii')))
     if not ok:
-        get_audit_log().log('http', 'admin_auth_refused', severity='medium', path=request.url.path,
+        # scope['path'] is the path the router matched. request.url.path is rebuilt from the Host header on
+        # starlette 0.27, so a crafted Host could write a fake path into the log (same cause as RT-52)
+        get_audit_log().log('http', 'admin_auth_refused', severity='medium', path=request.scope['path'],
                             client=request.client.host if request.client else None,
                             token_present=x_admin_token is not None)
         raise HTTPException(status_code=403, detail='admin role required')
