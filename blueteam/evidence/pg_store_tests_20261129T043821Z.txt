@@ -1,0 +1,20 @@
+Postgres control-store tests (tests/test_pg_store.py)
+run_at: 20261129T043821Z
+git_commit: 21edf230d152541e98aacbc9d2a8ce8782781c66
+python: 3.11.15
+psycopg: 3.3.9
+server: 15.14 (Homebrew) (throwaway local instance, synthetic data; not the deployed database)
+
+tests/test_pg_store.py::test_blake_retest_checks_hold_on_postgres PASSED
+tests/test_pg_store.py::test_two_instances_share_one_ledger_and_cap PASSED
+tests/test_pg_store.py::test_kill_switch_is_shared_and_restorable_from_another_instance PASSED
+tests/test_pg_store.py::test_parallel_instances_cannot_overspend_the_cap PASSED
+tests/test_pg_store.py::test_the_cap_does_not_depend_on_the_database_default_isolation PASSED
+tests/test_pg_store.py::test_the_schema_itself_refuses_what_the_code_refuses PASSED
+tests/test_pg_store.py::test_audit_table_is_append_only_and_tampering_is_detected PASSED
+tests/test_pg_store.py::test_revocation_landing_between_reserve_and_bank_voids_the_reservation PASSED
+tests/test_pg_store.py::test_a_dropped_connection_is_replaced_not_fatal PASSED
+tests/test_pg_store.py::test_casework_and_rate_limit_writes_survive_a_dropped_connection PASSED
+tests/test_pg_store.py::test_demo_reset_on_postgres PASSED
+tests/test_pg_store.py::test_records_source_reads_the_same_database PASSED
+============================= 12 passed in 51.03s ==============================
