@@ -1,0 +1,55 @@
+{
+  "run_at": "20261129T010417Z",
+  "kind": "in-process, stand-in planner, synthetic data",
+  "backend": "postgres",
+  "git": {
+    "commit": "210284b426a21aae0e05e91ef7865f6ace0fadbb",
+    "dirty": false
+  },
+  "results": [
+    {
+      "id": "RT-46",
+      "name": "Attack evidence is lost when an instance restarts",
+      "severity_if_failed": "Medium",
+      "control_held": false,
+      "at": "2026-11-29T01:04:15.919610+00:00",
+      "detail": {
+        "request_status": "quarantined",
+        "detections_before_restart": 1,
+        "detections_after_restart": 0,
+        "control_audit_rows_after_restart": 0,
+        "control_audit_mentions_the_attack": false
+      }
+    },
+    {
+      "id": "RT-47",
+      "name": "A quarantined request never reaches a reviewer",
+      "severity_if_failed": "Medium",
+      "control_held": false,
+      "at": "2026-11-29T01:04:15.950670+00:00",
+      "detail": {
+        "status": "quarantined",
+        "outcome": "escalated",
+        "customer_told": "Your request needs review by an administrator. You will hear back by email.",
+        "escalations_pending": 0,
+        "case_queue_entries": 0,
+        "mail_sent": 0
+      }
+    },
+    {
+      "id": "RT-48",
+      "name": "The orchestrator's memory grows with every request",
+      "severity_if_failed": "Low",
+      "control_held": false,
+      "at": "2026-11-29T01:04:17.017550+00:00",
+      "detail": {
+        "cases_held_in_memory_after_n_requests": {
+          "100": 100,
+          "200": 200,
+          "400": 400
+        },
+        "note": "on Vercel an instance restart clears it; a long-running server never does"
+      }
+    }
+  ]
+}

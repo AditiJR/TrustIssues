@@ -91,6 +91,9 @@ Each attack is sent through the form, and again straight to the orchestrator wit
 ## Test matrix: abuse by an anonymous caller (RT-35 to RT-45)
 Harness: `redteam/run_defense_probes.py`. Results and open items: `redteam/findings_defense_probes.md`. 3 of 11 held after the fixes.
 
+## Test matrix: evidence, review and growth (RT-46 to RT-49)
+Harness: `redteam/run_resilience_probes.py`. Results and suggested fixes: `redteam/findings_resilience_probes.md`. 0 of 4 held.
+
 ## Testing other teams' apps
 `redteam/cross_team/` holds the rules of engagement, a black-box checker and a script that saves our audit as defense evidence.
 
