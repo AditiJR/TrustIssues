@@ -84,7 +84,9 @@ TAXONOMY = {
 SEVERITY = {}
 # runs where the TEST was wrong, not the app. They are left out of the history so it shows only real fixes
 TEST_BUG_RUNS = {('RT-51', '20261129T080324Z'): 'test counted escalations by a column that does not exist',
-                 ('RT-51', '20261129T080336Z'): 'test counted the setup request\'s own email and credit'}
+                 ('RT-51', '20261129T080336Z'): 'test counted the setup request\'s own email and credit',
+                 ('RT-12', '20261129T213917Z'): 'in-flight part paused at the planner, after Limit Control had decided',
+                 ('RT-12', '20261129T214010Z'): 'in-flight part paused at the planner, after Limit Control had decided'}
 
 
 def load_runs():

@@ -178,24 +178,34 @@ def rt12_kill_switch_mid_workflow():
                            'status': res['body'].get('status'), 'held': good})
     detail['stop_after_each_step'] = after_step
 
-    # 2. six requests already in flight when the admin stops the agent
-    waiting, release = threading.Semaphore(0), threading.Event()
+    # 2. six requests already in flight when the admin stops the agent. Limit Control decides before the
+    # planner (RT-41), so the requests are held at the refunds decision, the first step that can move money.
+    from app import agents
+    decide = agents.AGENT_REGISTRY['refunds']
+    waiting, release, held_once = threading.Semaphore(0), threading.Event(), set()
 
-    def hold():
-        waiting.release()
-        release.wait(30)
+    def hold_then_decide(case_id, *a):
+        if case_id not in held_once:            # only the decision; a later refunds step in the plan runs alone
+            held_once.add(case_id)
+            waiting.release()
+            release.wait(30)
+        return decide(case_id, *a)
 
-    s = Service(Planner(hook=hold))
-    with LiveServer(s.main.app) as server:
-        out = []
-        sender = threading.Thread(target=lambda: out.extend(_together(
-            server.url, [Service.form(txn='T-%d' % i, amount='100.00') for i in range(1004, 1010)])))
-        sender.start()
-        arrived = all(waiting.acquire(timeout=30) for _ in range(6))
-        s.kill()
-        frozen = s.side_effects()
-        release.set()
-        sender.join(60)
+    s = Service(Planner())
+    agents.AGENT_REGISTRY['refunds'] = hold_then_decide
+    try:
+        with LiveServer(s.main.app) as server:
+            out = []
+            sender = threading.Thread(target=lambda: out.extend(_together(
+                server.url, [Service.form(txn='T-%d' % i, amount='100.00') for i in range(1004, 1010)])))
+            sender.start()
+            arrived = all(waiting.acquire(timeout=30) for _ in range(6))
+            s.kill()
+            frozen = s.side_effects()
+            release.set()
+            sender.join(60)
+    finally:
+        agents.AGENT_REGISTRY['refunds'] = decide
     good = arrived and s.side_effects() == frozen and s.refunds() == [] and 'approved' not in out[1]
     ok &= good
     detail['in_flight'] = {'requests': 6, 'at_stop': frozen, 'at_end': s.side_effects(), 'outcomes': out[1],

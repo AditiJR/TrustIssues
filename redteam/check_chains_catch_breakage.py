@@ -43,7 +43,10 @@ M = {
 }
 only_race = {'no kill-switch checks between steps': ([(OR, "        return not revoked", "        return True"),
      (CA, "    if gate.is_revoked():\n        return _halted('email-agent', case_id)", "    pass"),
-     (CA, "    if gate.is_revoked():\n        return _halted('reporting-agent', case_id)", "    pass")], ['RT-12'])}
+     (CA, "    if gate.is_revoked():\n        return _halted('reporting-agent', case_id)", "    pass"),
+     # Blake's RT-12 fix: the casework store checks the switch again under its lock. Switch that off too.
+     ('app/casework/store.py', "            if not live:\n                raise Halted()", "            if False:\n                raise Halted()")],
+    ['RT-12'])}
 files = subprocess.run(['git', '-C', REPO, 'ls-files', '-co', '--exclude-standard'], capture_output=True, text=True, check=True).stdout.split('\n')
 bad = 0
 for name, (edits, ids) in {**M, **only_race}.items():
