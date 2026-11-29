@@ -5,9 +5,10 @@ kill switch and the audit chain have to live in a hosted database. Store picks t
 given is a postgres:// URL. SQLite stays the default for tests and local runs.
 
 What it keeps identical to SQLite, because the controls depend on it:
-  * BEGIN IMMEDIATE  ->  BEGIN + a transaction-scoped advisory lock, so every writer, in any process or
-                         serverless instance, is serialised. The weekly-cap check and the insert that
-                         spends it therefore cannot interleave across instances.
+  * BEGIN IMMEDIATE  ->  BEGIN (READ COMMITTED, whatever the database default is) + a transaction-scoped
+                         advisory lock, so every writer, in any process or serverless instance, is
+                         serialised. The weekly-cap check and the insert that spends it therefore cannot
+                         interleave across instances.
   * rowcount, fetchone, fetchall, in_transaction, ROLLBACK of an abandoned transaction.
 SQL is written once, in SQLite's dialect with ? placeholders; only the placeholder is translated here.
 """
@@ -85,7 +86,10 @@ class PgConn:
             head = sql.strip().upper()
             if head == 'BEGIN IMMEDIATE':
                 self._ensure()
-                self._first_statement(lambda: self._c.execute('BEGIN'))
+                # READ COMMITTED is stated, not inherited from the database default: each statement must see what
+                # the previous lock holder committed. Under REPEATABLE READ the snapshot is taken while this
+                # transaction is still waiting for the lock, so the weekly-cap check would read a stale total.
+                self._first_statement(lambda: self._c.execute('BEGIN ISOLATION LEVEL READ COMMITTED'))
                 self._c.execute('SELECT pg_advisory_xact_lock(%s)', (WRITE_LOCK_ID,))
                 return None
             if head in ('COMMIT', 'ROLLBACK'):

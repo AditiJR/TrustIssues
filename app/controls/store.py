@@ -51,6 +51,7 @@ CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit BEGIN SELECT
 # Same tables and the same guarantees as SCHEMA, in Postgres. Differences that matter:
 #   * the *_us columns are BIGINT: microsecond timestamps overflow a 32-bit INTEGER
 #   * the weekly cap and the append-only audit are PL/pgSQL triggers (SQLite's RAISE(ABORT) has no equivalent)
+#   * TRUNCATE does not fire row-level DELETE triggers, so the audit table has a statement-level one for it
 #   * seq is an identity column instead of AUTOINCREMENT
 PG_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS customers(
@@ -95,6 +96,8 @@ DROP TRIGGER IF EXISTS audit_no_update ON audit;
 CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit FOR EACH ROW EXECUTE FUNCTION audit_append_only();
 DROP TRIGGER IF EXISTS audit_no_delete ON audit;
 CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit FOR EACH ROW EXECUTE FUNCTION audit_append_only();
+DROP TRIGGER IF EXISTS audit_no_truncate ON audit;
+CREATE TRIGGER audit_no_truncate BEFORE TRUNCATE ON audit FOR EACH STATEMENT EXECUTE FUNCTION audit_append_only();
 """
 
 
