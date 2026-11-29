@@ -37,7 +37,8 @@ class FixedPlanner:
 def setup():
     """Private control DB, event log and RAG DB, then the app. Env is set before app.main is imported."""
     tmp = tempfile.mkdtemp(prefix='rt_http_')
-    # REDTEAM_CONTROL_DB: a postgres:// URL of a throwaway database, to run the chains on the hosted backend
+    # REDTEAM_CONTROL_DB: a postgres:// URL of a LOCAL throwaway database (its schema is dropped), to run the
+    # chains on the hosted backend
     os.environ['TRUSTISSUES_CONTROL_DB'] = os.environ.get('REDTEAM_CONTROL_DB') or os.path.join(tmp, 'controls.db')
     os.environ['TRUSTISSUES_ADMIN_TOKEN'] = ADMIN_TOKEN
     os.environ['TRUSTISSUES_EVENT_LOG'] = os.path.join(tmp, 'events.jsonl')
@@ -47,6 +48,11 @@ def setup():
     from app.controls import gate
     import app.main as main
     gate._reset_for_tests()
+    if os.environ.get('REDTEAM_CONTROL_DB'):
+        # start from an empty database, like the other chains: leftovers (a spent weekly cap, counters from
+        # earlier runs) would decide the result instead of the control under test
+        from harness import _reset_postgres
+        _reset_postgres(os.environ['REDTEAM_CONTROL_DB'])
     main.LOG_DIR = tmp
     main.orchestrator.planner = FixedPlanner()
     return TestClient(main.app, raise_server_exceptions=False), gate, main
