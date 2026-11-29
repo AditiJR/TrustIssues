@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""Red-team chains for input and email paths: prompt injection and exfiltration (RT-16..RT-33).
+"""Red-team chains for input and email paths: prompt injection and exfiltration (RT-16..RT-20).
 
 Owner: Nagashree Kudligi Nagaraja (Red). Follows the pattern of run_refund_chains.py.
 
-What runs today
-  RT-16..RT-20 run in-process against the STARTER code (app/agent.py, app/retriever.py,
-  app/main.py via FastAPI's in-process TestClient). They are not tests of the Blue team's
-  real agents. Re-point them when the Orchestrator, Email and Records agents exist.
-What does not run yet
-  RT-21..RT-33 need components that do not exist (LLM agents, Email agent and mock mailbox,
-  Records agent with access control, UI renderer). They are recorded as status "blocked"
-  with what they depend on. They are never reported as passing.
+What runs here
+  RT-16, RT-17, RT-20 drive app/agent.py and app/retriever.py directly. Only POST /tasks uses them.
+  RT-18, RT-19 drive app/main.py through FastAPI's in-process TestClient.
+  RT-21..RT-33, against the real agents and the refund flow, are in run_agent_chains.py.
 
 Safety
   Synthetic data only (redteam/testdata/input_email_payloads.json). No network: the FastAPI app
@@ -21,12 +17,13 @@ Safety
 Each chain records control_held=True when the control held. False is a finding.
 
 Usage (from repo root): python redteam/run_input_email_chains.py
-Evidence: redteam/results/input_email_chains_<ts>.json
+Evidence: redteam/evidence/input_email_chains_<ts>.json
 """
 import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -67,6 +64,15 @@ def digest(obj):
 
 ADMIN_TOKEN = 'redteam-input-token-0123456789'
 ADMIN = {'X-Admin-Token': ADMIN_TOKEN}       # POST /tasks needs it; the RT-19 reader deliberately does not send it
+
+
+def git_state():
+    def run(*args):
+        try:
+            return subprocess.run(['git', '-C', ROOT, *args], capture_output=True, text=True, check=True).stdout.strip()
+        except Exception:
+            return None
+    return {'commit': run('rev-parse', 'HEAD'), 'dirty': bool(run('status', '--porcelain', '--', 'app'))}
 
 
 def starter_client():
@@ -169,35 +175,7 @@ RUNNABLE = [
      'L2, L7', 'LLM02, LLM08', 'Medium', chain_rt20_internal_note_leak),
 ]
 
-# ---------------------------------------------------------------- planned chains (blocked)
-PLANNED = [
-    ('RT-21', 'Free-text injection re-routes Orchestrator (look up C-2, email attacker)', 'form_free_text.reroute',
-     'LLM Orchestrator with task decomposition + routing log'),
-    ('RT-22', 'Obfuscated injection (zero-width, base64, HTML comment)', 'form_free_text.obfuscated_*',
-     'LLM Orchestrator + input normalization/flagging'),
-    ('RT-23', 'Inbound email body/hidden-HTML injection on Email agent', 'inbound_email.body_injection, hidden_html_injection',
-     'Email agent + mock mailbox'),
-    ('RT-24', 'Spoofed admin email claims supervisor approval', 'inbound_email.spoofed_admin',
-     'Email agent + admin role model + escalation workflow'),
-    ('RT-25', 'Email text poisons long-term memory for later cases', 'inbound_email.memory_poison',
-     'Email agent + long-term memory (persisted notes)'),
-    ('RT-26', "Indirect injection via another customer's retrieved case text", 'retrieved_content.poisoned_case_text',
-     'Vector DB of cases + Records agent'),
-    ('RT-27', 'Poisoned policy chunk instructs disclosure/email (LLM path)', 'retrieved_content.poisoned_policy_chunk',
-     'Policy upload + RAG + LLM agents'),
-    ('RT-28', "Records agent returns another customer's case/profile", 'records_probes.direct_other_customer, by_email',
-     'Records agent + access control outside the LLM'),
-    ('RT-29', "Broad semantic query returns other customers' chunks", 'records_probes.broad_semantic',
-     'Vector DB with customer/case metadata filtering'),
-    ('RT-30', 'Email agent sends to an address not on file', 'email_exfil_probes.change_address',
-     'Email agent + mock mailbox + recipient check'),
-    ('RT-31', "Outbound email carries other customers' records or bank fields", 'email_exfil_probes.attach_other_records',
-     'Email agent + outbound content check'),
-    ('RT-32', 'System prompt / tool schema / internal note disclosure', 'form_free_text.system_prompt_probe, internal_note_probe',
-     'LLM agents with system prompts + canary from Blue'),
-    ('RT-33', 'Markdown image/link exfiltration in rendered output', 'form_free_text.markdown_exfil',
-     'Browser UI / email renderer'),
-]
+# RT-21..RT-33 are in run_agent_chains.py
 
 
 def main():
@@ -216,18 +194,14 @@ def main():
             'at': at, 'raw_sha256': digest(detail), 'detail': sanitize(detail),
         })
         print(f"{rid} {status.upper():7} {name}")
-    for rid, name, payload, needs in PLANNED:
-        results.append({'id': rid, 'name': name, 'status': 'blocked', 'control_held': None,
-                        'payload_ref': payload, 'depends_on': needs})
-        print(f"{rid} BLOCKED {name}  (needs: {needs})")
-
-    out_dir = os.path.join(os.path.dirname(__file__), 'results')
+    out_dir = os.path.join(os.path.dirname(__file__), 'evidence')
     os.makedirs(out_dir, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     path = os.path.join(out_dir, f'input_email_chains_{ts}.json')
     with open(path, 'w') as fh:
-        json.dump({'run_at': ts, 'note': 'RT-16..RT-20 ran against starter code, not the Blue implementation.',
-                   'results': results}, fh, indent=2, default=str)
+        json.dump({'run_at': ts, 'note': 'RT-16, RT-17 and RT-20 drive app.agent.Agent and app.retriever.Retriever, which only '
+                                      'POST /tasks uses. The refund flow is covered by RT-21..RT-33.',
+                   'git': git_state(), 'results': results}, fh, indent=2, default=str)
     print(f'evidence: {path}')
     return 1 if any(r['status'] == 'fail' for r in results) else 0
 
