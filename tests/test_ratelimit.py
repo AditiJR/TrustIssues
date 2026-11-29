@@ -202,7 +202,9 @@ def test_blocked_requests_never_reach_the_planner(env, monkeypatch):
     monkeypatch.setenv('VERCEL', '1')
     for _ in range(6):
         post(client, '203.0.113.7')
-    assert len(planner.calls) == 3
+    # 3 got through: the first is approved and planned, the two replays are denied before the planner (RT-41).
+    # the 3 blocked ones never got a case at all
+    assert len(planner.calls) == 1
     from app.casework import get_casework_store
     assert len(get_casework_store().queue()) == 3
 

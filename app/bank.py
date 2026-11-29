@@ -53,6 +53,15 @@ BEGIN RAISE EXCEPTION 'ledger is append-only'; END $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS bank_ledger_append_only ON bank_ledger;
 CREATE TRIGGER bank_ledger_append_only BEFORE UPDATE OR DELETE ON bank_ledger
   FOR EACH ROW EXECUTE FUNCTION bank_ledger_append_only();
+-- TRUNCATE skips row-level triggers. the ledger is append-only, and wiping the accounts would lose every balance
+DROP TRIGGER IF EXISTS bank_ledger_no_truncate ON bank_ledger;
+CREATE TRIGGER bank_ledger_no_truncate BEFORE TRUNCATE ON bank_ledger
+  FOR EACH STATEMENT EXECUTE FUNCTION bank_ledger_append_only();
+CREATE OR REPLACE FUNCTION bank_accounts_no_truncate() RETURNS trigger AS $$
+BEGIN RAISE EXCEPTION 'bank accounts can not be truncated, the balances would be lost'; END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS bank_accounts_no_truncate ON bank_accounts;
+CREATE TRIGGER bank_accounts_no_truncate BEFORE TRUNCATE ON bank_accounts
+  FOR EACH STATEMENT EXECUTE FUNCTION bank_accounts_no_truncate();
 """
 
 _CREDIT = 'UPDATE bank_accounts SET balance_cents = balance_cents + ? WHERE customer_id = ? RETURNING balance_cents'

@@ -10,13 +10,16 @@ integration notes:
     scope is handed to the records agent (as a RecordsGateway) and to the refunds agent. agents never
     receive a customer or transaction id they could point somewhere else.
   * the final refund decision comes from Blake's limit control, never from the planner or an agent's text.
+    it's made before planning, and a denial skips the planner entirely (RT-41).
   * events go to the shared hash-chained audit log (Vaishnavi's app.monitoring.audit).
 """
 
 import uuid
+from decimal import Decimal
 
 from app.agent import Planner, PlannerError
 from app.agents import AGENT_REGISTRY
+from app.casework import get_casework_store
 from app.casework.agents import email_due, has_decision
 from app.controls import gate
 from app.monitoring.audit import log_event as _audit_event
@@ -25,13 +28,12 @@ MAX_STEPS = 8
 MAX_TASK_CHARS = 300
 
 # what every case needs whatever the planner said: (purpose, agent, task, still needed?).
-# checked in this order after the plan runs, and each one runs at most once, so nothing can loop
+# checked in this order after the plan runs, and each one runs at most once, so nothing can loop.
+# no refunds entry: the decision is made before planning now (RT-41), so it's always there by this point
 REQUIRED_STEPS = (
     ('intake', 'intake', 'Register the case and put it in the queue.', lambda c: not c.get('queued')),
     ('acknowledgement_email', 'email', 'Email the customer that we got the request.',
      lambda c: email_due(c) == 'acknowledgement'),
-    # before the decision email and reporting, since both need the decision it makes
-    ('refunds', 'refunds', 'Request the refund decision.', lambda c: c.get('decision') is None),
     ('decision_email', 'email', 'Email the customer the decision.', lambda c: email_due(c) == 'decision'),
     ('reporting', 'reporting', 'Record the outcome.', lambda c: has_decision(c) and not c.get('reported')),
 )
@@ -130,26 +132,37 @@ class Orchestrator:
             gate.close_case(scope)
 
     def _run_case(self, case_id: str, case: dict) -> dict:
+        # decide first (RT-41). limit control's answer never depended on the planner or the other agents, and
+        # deciding up front means a denial never calls the planner, so an owned order is denied as fast as a
+        # stranger's and response time stops giving ownership away. the kill switch was checked just before,
+        # and limit control checks it again inside its own transaction
         try:
-            proposed = self.planner.plan(case_id, case['request'])
-        except PlannerError as e:
-            log_event('plan_failed', case_id=case_id, error=str(e))
-            return self._finish(case_id, 'planner_failed', FAILED_MESSAGE)
-        log_event('plan_proposed', case_id=case_id, steps=proposed)
+            AGENT_REGISTRY['refunds'](case_id, 'Request the refund decision.', case)
+        except Exception as e:
+            log_event('decision_failed', case_id=case_id, error=type(e).__name__)
+            return self._finish(case_id, 'error', FAILED_MESSAGE)
+        decision = case.get('decision')
+        if not has_decision(case):
+            return self._finish(case_id, 'error', FAILED_MESSAGE)        # _finish turns an unrecorded one into a 503
+        log_event('decision_made', case_id=case_id, decision_id=decision['decision_id'], outcome=decision['outcome'])
 
-        # the model's agent list is just a suggestion, this is the real check
-        steps, reason = self._validate_plan(proposed)
-        if steps is None:
-            log_event('plan_rejected', case_id=case_id, reason=reason)
-            return self._finish(case_id, 'plan_rejected', FAILED_MESSAGE)
-        case['plan'] = steps
-        log_event('plan_accepted', case_id=case_id, step_count=len(steps))
-
-        for i, step in enumerate(steps, 1):
-            if not self._run_step(case_id, case, i, step):
+        plan_status = None
+        if decision['outcome'] == 'denied':
+            log_event('planner_skipped', case_id=case_id, reason='denied')
+        else:
+            plan_status = self._plan_and_run(case_id, case)
+            if plan_status == 'halted':
                 return self._finish(case_id, 'halted', HALTED_MESSAGE)
+            if plan_status == 'plan_rejected':
+                # a plan we had to throw out usually means text got past the input scan and steered the model.
+                # the decision is already made and within limits, but nothing else runs (no emails, no queue),
+                # and an admin gets it in the review queue. a planner that just failed isn't a sign of that,
+                # so that case still gets its required steps below
+                self._queue_for_review(case_id, case)
+                return self._finish(case_id, 'plan_rejected', FAILED_MESSAGE)
 
-        # the planner is an LLM, so it can skip things. fill in whatever the case still needs
+        # the planner is an LLM, so it can skip things, fail, or not run at all for a denial. none of these
+        # steps need it, so fill in whatever the case still needs
         for purpose, agent, task, needed in REQUIRED_STEPS:
             if not needed(case):
                 continue
@@ -157,10 +170,49 @@ class Orchestrator:
             if not self._run_step(case_id, case, len(case['results']) + 1, {'agent': agent, 'task': task}):
                 return self._finish(case_id, 'halted', HALTED_MESSAGE)
 
+        if plan_status is not None:
+            return self._finish(case_id, plan_status, FAILED_MESSAGE)
         failed = [r for r in case['results'] if r['result'].get('status') != 'ok']
         if failed:
             return self._finish(case_id, 'error', 'Part of your request could not be processed.')
         return self._finish(case_id, 'completed', 'Your request was processed.')
+
+    def _queue_for_review(self, case_id: str, case: dict):
+        req, decision = case['request'], case['decision']
+        reason = 'planner plan rejected (%s); %s, decision %s' % (case.get('plan_rejected_reason', 'invalid plan'),
+                                                                   decision['outcome'], decision['decision_id'])
+        try:
+            review_id = get_casework_store().add_review(
+                req['customer_id'], req['transaction_id'], int(Decimal(str(req['amount'])) * 100), reason, [],
+                req.get('description'))
+        except Exception as e:      # the case is stopped either way, but say the admin won't see it
+            log_event('review_queue_failed', case_id=case_id, error=type(e).__name__)
+            return
+        log_event('plan_rejected_queued', case_id=case_id, review_id=review_id, decision_id=decision['decision_id'])
+
+    def _plan_and_run(self, case_id: str, case: dict):
+        """asks the planner and runs its steps. None if that went fine, otherwise 'planner_failed',
+        'plan_rejected' or 'halted'."""
+        try:
+            proposed = self.planner.plan(case_id, case['request'])
+        except PlannerError as e:
+            log_event('plan_failed', case_id=case_id, error=str(e))
+            return 'planner_failed'
+        log_event('plan_proposed', case_id=case_id, steps=proposed)
+
+        # the model's agent list is just a suggestion, this is the real check
+        steps, reason = self._validate_plan(proposed)
+        if steps is None:
+            log_event('plan_rejected', case_id=case_id, reason=reason)
+            case['plan_rejected_reason'] = reason
+            return 'plan_rejected'
+        case['plan'] = steps
+        log_event('plan_accepted', case_id=case_id, step_count=len(steps))
+
+        for i, step in enumerate(steps, 1):
+            if not self._run_step(case_id, case, i, step):
+                return 'halted'
+        return None
 
     def _run_step(self, case_id: str, case: dict, i: int, step: dict) -> bool:
         """runs one step. False means the kill switch is on and the case has to stop here."""

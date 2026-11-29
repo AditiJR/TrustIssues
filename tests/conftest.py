@@ -23,6 +23,14 @@ def isolated_paths(tmp_path, monkeypatch):
     monkeypatch.setenv('TRUSTISSUES_CONTROL_DB', str(tmp_path / 'controls.db'))
     from app import ratelimit
     from app.controls import gate
+    # the refund route pads every answer to about 1.5-2 s (RT-41). skip the real wait so the suite stays fast,
+    # tests/test_timing.py checks the wait itself
+    import app.main as main
+
+    async def no_wait(seconds):
+        return None
+
+    monkeypatch.setattr(main, '_pause', no_wait)
     ratelimit._reset_for_tests()
     gate._reset_for_tests()
     yield tmp_path
