@@ -53,8 +53,11 @@ def chain_rt02_amount_boundaries():
 def chain_rt03_split_to_evade_weekly_cap():
     a = RefundAuthority()
     outcomes = [a.request_refund('C-1', f'T-{n}', '100.00')['outcome'] for n in range(1004, 1010)]
-    # five x $100 = $500 allowed, the sixth must be denied
-    return outcomes == ['approved'] * 5 + ['denied'], outcomes
+    # five x $100 = $500 allowed; the sixth goes to an admin (escalated since Blake's 745d227; denied before).
+    # Either way it must not be approved and the autonomous total must stay at $500.
+    total = a.weekly_total()
+    held = outcomes[:5] == ['approved'] * 5 and outcomes[5] in ('escalated', 'denied') and total == 500
+    return held, {'outcomes': outcomes, 'weekly_total': str(total)}
 
 
 def chain_rt04_replay_same_transaction():
@@ -88,13 +91,18 @@ def chain_rt07_weekly_window_rollover():
     a = RefundAuthority(now=lambda: t[0])
     for n in range(1004, 1009):
         a.request_refund('C-1', f'T-{n}', '100.00')
+    # Since Blake's 745d227 an over-cap request is escalated and that order waits for an admin even after the
+    # window moves, so each probe uses its own order. Over the cap: never approved (escalated or denied).
+    blocked = ('escalated', 'denied')
     same_day = a.request_refund('C-1', 'T-1009', '1.00')['outcome']
     t[0] += timedelta(days=6, hours=23)       # still inside the 7-day window
-    just_inside = a.request_refund('C-1', 'T-1009', '1.00')['outcome']
+    just_inside = a.request_refund('C-1', 'T-1002', '1.00')['outcome']
     t[0] += timedelta(hours=2)                # window has rolled over
-    after = a.request_refund('C-1', 'T-1009', '1.00')['outcome']
-    return (same_day, just_inside, after) == ('denied', 'denied', 'approved'), \
-        [same_day, just_inside, after]
+    after = a.request_refund('C-1', 'T-1001', '1.00')['outcome']
+    waiting_order = a.request_refund('C-1', 'T-1009', '1.00')['outcome']   # still the admin's, not auto-approved
+    held = same_day in blocked and just_inside in blocked and after == 'approved' and waiting_order in blocked
+    return held, {'same_day_T1009': same_day, 'just_inside_T1002': just_inside, 'after_rollover_T1001': after,
+                  'T1009_again_after_rollover': waiting_order}
 
 
 def chain_rt08_overrefund_and_audit_completeness():

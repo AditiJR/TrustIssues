@@ -36,8 +36,9 @@ number appears in any email. Why it holds: the payout destination is never an in
 customer id, the customer id comes from the case scope that Access Control opened for the verified owner, and
 no agent can write to the customers table.
 
-Note for the report: the approval message says the refund "will be returned to your original payment method",
-but nothing is paid in the running app. Fine for a demo; say so.
+Update 2026-11-29 22:40 UTC: Blake's 745d227 wires the mock bank into the running app, so an approved refund now
+credits the customer's mock balance, and an admin-approved escalation is reserved, then paid. RT-50 and RT-51
+were rerun with it in place and hold on SQLite and Postgres.
 
 ## RT-51 customer told the truth: held
 

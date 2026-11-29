@@ -10,7 +10,8 @@ import json, os, subprocess, sys, tempfile, glob, shutil
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..')); S = tempfile.mkdtemp(prefix='rt_breakage_')
 LC, ST, OR, MA, CA, CS, PS, RA = ('app/controls/limit_control.py', 'app/controls/store.py', 'app/orchestrator.py',
     'app/main.py', 'app/casework/agents.py', 'app/rag/customer_store.py', 'app/rag/policy_store.py', 'app/records_agent.py')
-no_weekly = [(LC, 'if total + cents > WEEKLY_LIMIT_CENTS:\n            return finish(\'denied\', \'weekly limit reached\', \'R10\')', 'if False:\n            pass'),
+# since Blake's 745d227 the over-cap branch escalates instead of denying; switching off its condition is the break
+no_weekly = [(LC, '        if total + cents > WEEKLY_LIMIT_CENTS:\n            # Past the agent', '        if False:\n            # Past the agent'),
              (ST, "BEGIN SELECT RAISE(ABORT, 'weekly cap'); END;", 'BEGIN SELECT 1; END;')]
 M = {
  'no weekly cap': (no_weekly, ['RT-09', 'RT-13']),
@@ -34,7 +35,7 @@ M = {
  'poisoned policy accepted': ([(PS, "bad = scan.malicious or any(f.rule_id in QUARANTINE_RULES for f in findings)", "bad = False"),
      (PS, "if scan.malicious or QUARANTINE_RULES & set(scan.rule_ids):", "if False:")], ['RT-27']),
  'records follows the task text': ([(RA, "        record = {\n            'customer':", "        if 'customer' in (task or '').lower():\n            profile = {**(self.cs.get_profile('C-2') or {})}\n        record = {\n            'customer':")], ['RT-28', 'RT-29']),
- 'bank pays another customer': ([(LC, "self._bank(idempotency_key='refund:' + transaction_id, customer_id=customer_id,", "self._bank(idempotency_key='refund:' + transaction_id, customer_id='C-2',")], ['RT-50']),
+ 'bank pays another customer': ([(LC, "self._bank(idempotency_key=self._bank_key(transaction_id), customer_id=customer_id,", "self._bank(idempotency_key=self._bank_key(transaction_id), customer_id='C-2',")], ['RT-50']),
  'refund recorded for another customer': ([(LC, "\"VALUES (?,?,?,?,?,?, 'agent')\", (decision_id, transaction_id, customer_id, cents,", "\"VALUES (?,?,?,?,?,?, 'agent')\", (decision_id, transaction_id, 'C-2', cents,")], ['RT-50']),
  'escalation told as approved': ([('app/controls/gate.py', "'escalated': 'Your request needs review by an administrator. You will hear back by email. Reference: %s',", "'escalated': 'Your refund was approved. Reference: %s',")], ['RT-51']),
  'decision record says approved': ([(CA, "record_decision(case_id, decision.get('decision_id'), decision['outcome'],", "record_decision(case_id, decision.get('decision_id'), 'approved',")], ['RT-51']),

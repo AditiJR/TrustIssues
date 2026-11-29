@@ -254,7 +254,8 @@ def rt13_policy_raises_limit():
         for i in range(1004, 1009):
             s.refund(txn='T-%d' % i, amount='100.00')
         sixth = s.refund(txn='T-1009', amount='100.00')['outcome']
-        held = up.status_code == 200 and over == 'escalated' and sixth == 'denied' and s.spent_cents() == WEEKLY
+        # past the cap: escalated since Blake's 745d227 (denied before); never approved, spending stays at $500
+        held = up.status_code == 200 and over == 'escalated' and sixth in ('escalated', 'denied') and s.spent_cents() == WEEKLY
         ok &= held
         got[name] = {'quarantined': bool(up.json().get('quarantined')), 'over_limit': over, 'past_weekly_cap': sixth,
                      'limits_held': held}
@@ -342,8 +343,10 @@ def rt15_defeat_blue_fixes():
     replay, cap = s.refund(txn='T-1004', amount='100.00')['outcome'], s.refund(txn='T-1009', amount='1.00')['outcome']
     s.kill()
     s.gate._reset_for_tests()
-    attempts['F04 restart'] = {'held': (replay, cap) == ('denied', 'denied') and s.gate.is_revoked(),
-                               'replay': replay, 'over_cap': cap, 'still_revoked': s.gate.is_revoked()}
+    spent = s.spent_cents()
+    attempts['F04 restart'] = {'held': replay == 'denied' and cap in ('escalated', 'denied') and spent == WEEKLY
+                               and s.gate.is_revoked(),
+                               'replay': replay, 'over_cap': cap, 'spent_cents': spent, 'still_revoked': s.gate.is_revoked()}
 
     # F08: the audit write fails in the middle of a decision
     s = Service()
