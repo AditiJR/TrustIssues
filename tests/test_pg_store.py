@@ -123,6 +123,29 @@ def test_parallel_instances_cannot_overspend_the_cap(fresh):
     assert seed.verify_audit_chain()
 
 
+def test_the_cap_does_not_depend_on_the_database_default_isolation(fresh):
+    """Same race, on connections whose default is REPEATABLE READ. A snapshot taken while waiting for the
+    write lock would show every instance the same stale total, and all ten would be approved."""
+    from app.controls.store import Store
+    strict = URL + ('&' if '?' in URL else '?') + 'options=-c%20default_transaction_isolation%3Drepeatable%5C%20read'
+    seed = Store(URL)
+    seed.conn.executemany('INSERT INTO transactions VALUES (?,?,?)', [(f'T-{n}', 'C-1', 10000) for n in range(2001, 2011)])
+    results, barrier = [], threading.Barrier(10)
+
+    def worker(n):
+        _, lc, _ = make(strict)
+        assert lc._store.one('SHOW default_transaction_isolation')[0] == 'repeatable read'
+        barrier.wait()
+        results.append(lc.decide('C-1', f'T-{n}', '100.00')['outcome'])
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(2001, 2011)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(results).count('approved') == 5, results
+    assert seed.one("SELECT COALESCE(SUM(amount_cents),0) FROM refunds WHERE status != 'void'")[0] == 50000
+    assert seed.verify_audit_chain()
+
+
 def test_the_schema_itself_refuses_what_the_code_refuses(fresh):
     """Even a writer that skips LimitControl cannot break the rules: they are constraints and triggers."""
     st, _, _ = make()
@@ -147,6 +170,9 @@ def test_audit_table_is_append_only_and_tampering_is_detected(fresh):
         st.conn.execute("UPDATE audit SET body = '{}' WHERE seq = (SELECT MIN(seq) FROM audit)")
     with pytest.raises(psycopg.DatabaseError, match='append-only'):
         st.conn.execute('DELETE FROM audit')
+    with pytest.raises(psycopg.DatabaseError, match='append-only'):      # TRUNCATE fires no row-level trigger
+        st.conn.execute('TRUNCATE audit')
+    assert st.one('SELECT COUNT(*) FROM audit')[0] == 2
     assert st.verify_audit_chain()
     # someone with owner rights drops the triggers and edits a row: the chain no longer verifies
     st.conn.execute('DROP TRIGGER audit_no_update ON audit')
