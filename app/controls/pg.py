@@ -50,10 +50,11 @@ class PgConn:
     def _connect(self):
         # autocommit: transactions are explicit (BEGIN ... COMMIT) exactly as with SQLite's isolation_level=None.
         # prepare_threshold=None: a pooled (PgBouncer) endpoint cannot keep prepared statements.
+        # Nothing is set on the session. Through a pooled endpoint (PgBouncer, transaction mode) each transaction
+        # may run on a different server connection, and a session SET would stay on whichever one it landed on,
+        # where another client would inherit it. Read-only is applied per statement instead (see execute).
         self._c = psycopg.connect(self._url, autocommit=True, prepare_threshold=None,
                                   connect_timeout=self._timeout)
-        if self._readonly:
-            self._c.execute('SET default_transaction_read_only = on')
 
     @property
     def in_transaction(self):
@@ -97,9 +98,23 @@ class PgConn:
             if not self.in_transaction:
                 self._ensure()
             run = (lambda: self._c.execute(translate(sql), tuple(args))) if args else (lambda: self._c.execute(sql))
+            if self._readonly and not self.in_transaction:
+                return self._read_only(run)
             if head.startswith('SELECT') and not self.in_transaction:
                 return self._first_statement(run)
             return run()
+
+    def _read_only(self, run):
+        """One statement in its own READ ONLY transaction: the server refuses a write, pooled or not."""
+        self._first_statement(lambda: self._c.execute('BEGIN READ ONLY'))
+        try:
+            cur = run()
+        except BaseException:
+            if not self._dead():
+                self._c.execute('ROLLBACK')
+            raise
+        self._c.execute('COMMIT')
+        return cur
 
     def execute_repeatable(self, sql, args=()):
         """A write the caller says is safe to run twice (ON CONFLICT ..., where a repeat changes nothing that
@@ -116,14 +131,22 @@ class PgConn:
                 cur.executemany(translate(sql), [tuple(r) for r in rows])
 
     def execute_script(self, script):
-        """Run a multi-statement script (no parameters) under the schema lock."""
+        """Run a multi-statement script (no parameters) in one transaction under the schema lock.
+
+        The lock is transaction-scoped. A session lock (pg_advisory_lock) breaks through a pooled endpoint: the
+        lock, the script and the unlock can each land on a different server connection, so the unlock misses
+        and the lock stays held on a pooled connection, where the next cold start waits on it forever."""
         with self._lock:
             self._ensure()
-            self._c.execute('SELECT pg_advisory_lock(%s)', (SCHEMA_LOCK_ID,))
+            self._first_statement(lambda: self._c.execute('BEGIN'))
             try:
+                self._c.execute('SELECT pg_advisory_xact_lock(%s)', (SCHEMA_LOCK_ID,))
                 self._c.execute(script)
-            finally:
-                self._c.execute('SELECT pg_advisory_unlock(%s)', (SCHEMA_LOCK_ID,))
+            except BaseException:
+                if not self._dead():
+                    self._c.execute('ROLLBACK')
+                raise
+            self._c.execute('COMMIT')
 
     def close(self):
         with self._lock:

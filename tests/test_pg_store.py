@@ -248,3 +248,26 @@ def test_records_source_reads_the_same_database(fresh, monkeypatch):
         assert 'account_no' not in src.get_customer('C-1')
     finally:
         gate._reset_for_tests()
+
+
+def test_schema_creation_leaves_no_lock_behind(fresh):
+    """Through a pooled URL a session lock can outlive its unlock and hang the next cold start."""
+    from app.casework.store import CaseworkStore
+    make(fresh)
+    CaseworkStore(fresh)
+    with psycopg.connect(URL, autocommit=True) as c:
+        assert c.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'").fetchone()[0] == 0
+
+
+def test_read_only_connection_sets_nothing_on_the_session(fresh):
+    """A session SET would stay on a pooled server connection and make another client's writes fail."""
+    from app.controls.pg import PgConn
+    make(fresh)
+    ro = PgConn(fresh, readonly=True)
+    assert ro.execute('SELECT count(*) FROM audit').fetchone()[0] >= 0
+    with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+        ro.execute('INSERT INTO customers VALUES (?, ?, ?, ?)', ('C-RO', 'a@b.c', '0000', '0000'))
+    assert ro.execute('SHOW transaction_read_only').fetchone()[0] == 'on'   # inside its own READ ONLY txn
+    assert ro._c.execute('SHOW default_transaction_read_only').fetchone()[0] == 'off'
+    assert not ro.in_transaction
+    ro.close()
