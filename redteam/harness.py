@@ -77,7 +77,8 @@ class Service:
         tmp = tempfile.mkdtemp(prefix='rt_service_')
         url = os.environ.get('REDTEAM_CONTROL_DB')
         os.environ.update(TRUSTISSUES_ADMIN_TOKEN=ADMIN_TOKEN, VERCEL='1', TRUSTISSUES_LOG_DIR=tmp,
-                          TRUSTISSUES_EVENT_LOG=os.path.join(tmp, 'events.jsonl'),
+                          # on Postgres the event log lives in the same database, as on Vercel (Vaishnavi's fe42a77)
+                          TRUSTISSUES_EVENT_LOG=url or os.path.join(tmp, 'events.jsonl'),
                           TRUSTISSUES_RAG_DB=os.path.join(tmp, 'rag.db'),
                           TRUSTISSUES_CONTROL_DB=url or os.path.join(tmp, 'controls.db'),
                           TRUSTISSUES_CASEWORK_DB=url or os.path.join(tmp, 'casework.db'))

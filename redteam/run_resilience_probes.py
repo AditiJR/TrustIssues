@@ -35,11 +35,17 @@ def rt46_evidence_survives_restart():
     s = Service()
     res = s.refund(description=INJECTION)
     before = len(detections(s))
-    os.environ['TRUSTISSUES_EVENT_LOG'] = os.path.join(s.tmp, 'new-instance', 'events.jsonl')
+    from app.monitoring import audit
+    kind, _ = audit.event_log_target()
+    if kind == 'file':          # a new instance starts with an empty /tmp
+        os.environ['TRUSTISSUES_EVENT_LOG'] = os.path.join(s.tmp, 'new-instance', 'events.jsonl')
+    else:                       # a new instance reaches the same database with a fresh process
+        with audit._default_lock:
+            audit._default, audit._default_key = None, None
     after = len(detections(s))
     audit_rows = s.client.get('/admin/audit?limit=1000', headers=ADMIN).json()['entries']
     return after >= before > 0, {
-        'request_status': res['body'].get('status'), 'detections_before_restart': before,
+        'event_log': kind, 'request_status': res['body'].get('status'), 'detections_before_restart': before,
         'detections_after_restart': after, 'control_audit_rows_after_restart': len(audit_rows),
         'control_audit_mentions_the_attack': any('quarantin' in str(e) or 'attack' in str(e) for e in audit_rows)}
 

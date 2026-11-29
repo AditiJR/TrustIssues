@@ -1,13 +1,13 @@
 # Benchmark
 
-Generated 2026-11-29 22:41 UTC by `redteam/benchmark.py` from the red-team evidence. Regenerate after every run.
+Generated 2026-11-29 23:01 UTC by `redteam/benchmark.py` from the red-team evidence. Regenerate after every run.
 
 ## 1. Scorecard (latest result of each attack)
 
 | Backend | Attacks | Held | Attack success rate | Failing |
 |---|---|---|---|---|
 | sqlite | 51 | 45 | 12% | RT-35, RT-36, RT-37, RT-38, RT-45, RT-46 |
-| postgres | 27 | 26 | 4% | RT-46 |
+| postgres | 27 | 27 | 0% | none |
 
 Postgres runs the chains that touch the databases (RT-09 to RT-15, RT-21 to RT-34, RT-46 to RT-52); the rest do not depend on the database.
 
@@ -79,10 +79,10 @@ The scan is one layer. A missed text still meets the plan check, Access Control 
 
 | Request | p50 ms | p95 ms | Outcome |
 |---|---|---|---|
-| approved | 20.8 | 32.2 | approved |
-| escalated | 20.3 | 31.3 | escalated |
-| denied (not owner) | 6.7 | 7.3 | denied |
-| quarantined (injection) | 3.9 | 4.3 | quarantined |
+| approved | 22.7 | 33.9 | approved |
+| escalated | 24.5 | 33.3 | escalated |
+| denied (not owner) | 7.4 | 8.0 | denied |
+| quarantined (injection) | 4.2 | 5.6 | quarantined |
 | limit control decision only | 0.1 | 0.1 | - |
 
 stand-in planner, padding skipped. The live refund route also waits until 1.5-2.0 s by design (RT-41), and a real planner call adds a few seconds on approved and escalated cases.
