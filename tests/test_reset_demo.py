@@ -9,13 +9,14 @@ from scripts.reset_demo import describe, reset
 
 @pytest.fixture
 def used_up(tmp_path):
-    """A database a visitor has used up: the weekly cap spent, one order in escalation, requests counted."""
+    """A database a visitor has used up: the weekly cap spent, two orders in escalation, requests counted."""
     control, rates = str(tmp_path / 'controls.db'), str(tmp_path / 'casework.db')
     lc = LimitControl(Store(control))
     for n in range(1004, 1009):
         assert lc.decide('C-1', f'T-{n}', '100.00', reason_code='damaged')['outcome'] == 'approved'
     assert lc.decide('C-1', 'T-1001', '150.00', reason_code='damaged')['outcome'] == 'escalated'
-    assert lc.decide('C-2', 'T-1003', '10.00', reason_code='damaged')['outcome'] == 'denied'
+    # past the weekly cap: escalated to an admin, who cannot approve it either until the window has room
+    assert lc.decide('C-2', 'T-1003', '10.00', reason_code='damaged')['outcome'] == 'escalated'
     counters = RateLimitStore(rates)
     counters.hit('global:day', 0)
     return control, rates, lc, counters
@@ -25,7 +26,7 @@ def test_dry_run_changes_nothing(used_up):
     control, rates, lc, counters = used_up
     head = lc._store.audit_head()
     summary = reset(control, rates, False)
-    assert (summary['refunds_voided'], summary['refunded_cents'], summary['escalations_removed']) == (5, 50000, 1)
+    assert (summary['refunds_voided'], summary['refunded_cents'], summary['escalations_removed']) == (5, 50000, 2)
     assert lc._store.audit_head() == head and lc.weekly_total_cents() == 50000
     assert counters.hit('global:day', 0) == 2
 

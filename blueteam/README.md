@@ -34,6 +34,7 @@ records.filter_chunks(chunks) # retrieved chunks, limited to policy text and thi
 decision = gate.request_refund(scope, amount, reason_code)    # approved | escalated | denied, with decision_id
 gate.close_case(scope)
 gate.is_revoked()             # check before any consequential step
+# an approved refund is paid into the mock bank (app/bank.py) by limit control; nothing else calls the bank
 with gate.hold_authority() as live:   # for a write that must not land after a stop (RT-12)
     if live: ...write...       # the kill switch waits until this block ends
 gate.engage_kill_switch(actor='detector', reason='...')
@@ -74,7 +75,7 @@ GET  /logs                              (now admin only, redacted)
 ```bash
 python3 -m unittest discover -s tests                 # controls only, standard library
 .venv/bin/python -m unittest discover -s tests        # plus the HTTP tests (needs FastAPI)
-python3 blueteam/run_retest.py --label after          # 26 checks; writes blueteam/evidence/retest_after_<ts>.json
+python3 blueteam/run_retest.py --label after          # 27 checks; writes blueteam/evidence/retest_after_<ts>.json
 python3 blueteam/run_retest.py --baseline-ref origin/redteam1 --label before
 python3 blueteam/run_redteam.py --ref origin/redteam1
 .venv/bin/python blueteam/run_redteam.py --ref origin/redteam-nagashree --python .venv/bin/python
@@ -89,11 +90,10 @@ Findings and their retest status are in [FINDINGS.md](FINDINGS.md).
 
 ## Decisions that need the team
 
-1. A request that would pass the weekly $500 is denied, not escalated. The proposal says
-   over-limit requests escalate. Decided on November 28 to keep the denial: it is what RT-03 and
-   RT-07 test for, and an escalation holds its transaction until an admin decides, so escalating
-   every request over the cap would let anyone who uses up the cap hold other customers' orders
-   (RT-37). A request over $100 for one refund still escalates. The report states the deviation.
+1. A request that would pass the weekly $500 is escalated to an admin, as the proposal says
+   (changed on November 29; it was denied before). The cap does not move: the admin decision
+   checks the same 7-day total, so the approval goes through only once the window has room.
+   The order waits for that decision, and asking again does not approve it.
 2. An admin can approve more than $100 for one refund, but admin approvals also count toward,
    and are bounded by, the weekly $500.
 3. The test facade restores authority with `kill_switch(False)` and no credential because RT-05

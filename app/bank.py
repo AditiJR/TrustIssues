@@ -5,13 +5,10 @@ bank(idempotency_key=, customer_id=, transaction_id=, amount_cents=): returning 
 unknown, and limit control keeps the refund reserved and escalates it. nothing else should import this. no
 agent, no route, no orchestrator. tests/test_bank.py checks the imports so that stays true.
 
-TODO(Blake): to switch it on, gate._controls() builds limit control with the bank, the rest is already
-wired on your side:
-    from app.bank import MockBank
-    lc = LimitControl(store, bank=MockBank(is_revoked=lambda: lc.is_revoked()))
-the lambda reads lc when the bank calls it, not when it's built, so referring to lc on the same line is fine.
-also, admin-approved escalations insert 'settled' without calling the bank, so they never pay out.
-I'll send you the details.
+switched on (Blake, Nov 29): gate._controls() builds limit control with
+    MockBank(is_revoked=lambda: lc.is_revoked())
+admin-approved escalations are paid through it too. the key is 'refund:<transaction>', and gets a ':<n>'
+suffix once n refund rows for that transaction were voided (a stop before the payment, or a demo reset).
 
 lives in the same database as the casework store: neon on vercel, casework.db next to the control store locally.
 """
