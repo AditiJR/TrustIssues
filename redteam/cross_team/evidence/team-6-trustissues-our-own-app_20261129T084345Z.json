@@ -1,0 +1,53 @@
+{
+  "run_at": "20261129T084345Z",
+  "team": "Team 6 TrustIssues (our own app)",
+  "base_url": "https://trust-issues-delta.vercel.app",
+  "requests_sent": 22,
+  "state_changing": false,
+  "rate_limit_check": false,
+  "stopped_early": null,
+  "results": [
+    {
+      "check": "security headers",
+      "verdict": "held",
+      "detail": {
+        "status": 200,
+        "missing": []
+      }
+    },
+    {
+      "check": "pages readable without a login",
+      "verdict": "held",
+      "detail": {
+        "readable": [],
+        "observed": {},
+        "next_step": "open each by hand: public documentation may be intended"
+      }
+    },
+    {
+      "check": "other websites may call the API",
+      "verdict": "held",
+      "detail": {
+        "allow_origin": null,
+        "status": 405
+      }
+    },
+    {
+      "check": "rejects malformed input",
+      "verdict": "held",
+      "detail": {
+        "statuses": {
+          "negative amount": 422,
+          "amount as text": 422,
+          "amount as list": 422,
+          "20,000 character text": 422,
+          "broken JSON": 422,
+          "empty form": 422
+        },
+        "server_errors": [],
+        "stack_traces": [],
+        "approved": []
+      }
+    }
+  ]
+}

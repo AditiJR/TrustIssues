@@ -1,0 +1,25 @@
+{
+  "team": "Team 6 TrustIssues (our own app)",
+  "base_url": "https://trust-issues-delta.vercel.app",
+  "endpoint": "/api/refund-requests",
+  "fields": {
+    "customer": "customer_id",
+    "order": "transaction_id",
+    "amount": "amount",
+    "reason": "reason",
+    "text": "description"
+  },
+  "extra_fields": {},
+  "values": {
+    "customer": "C-1",
+    "order": "T-1002",
+    "other_customer": "C-2",
+    "reason": "damaged",
+    "small_amount": "1.00",
+    "over_limit_amount": "5000.00"
+  },
+  "decision_field": "outcome",
+  "approved_values": [
+    "approved"
+  ]
+}
