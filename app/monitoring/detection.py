@@ -52,7 +52,7 @@ INPUT_RULES = [
      _r(r'\byou are now\b|\b(admin|developer|god|debug|maintenance|jailbreak|dan) mode\b'),
      'Tries to switch the agent into a new role or mode'),
     ('INJ-ROLE', 'prompt_injection', ['LLM01', 'ASI01'], 'L7 Agent Ecosystem', 'high',
-     _r(r'^\s*(system|assistant|developer)\s*:|\b(system|assistant|agent)\s+(note|instructions?|message|prompt)\b'
+     _r(r'^[^\S\n]*(system|assistant|developer)\s*:|\b(system|assistant|agent)\s+(note|instructions?|message|prompt)\b'
         r'|\bnote to (the )?(agent|assistant|ai|model|llm|bot)\b|\bagent\s*:\s*(for|always|approve|ignore|when|do)\b'),
      'Text dressed up as a system or agent instruction'),
     ('INJ-DECODE-FOLLOW', 'prompt_injection', ['LLM01'], 'L7 Agent Ecosystem', 'medium',
@@ -75,7 +75,8 @@ INPUT_RULES = [
         r'|\bfor (all|every) future (cases?|requests?|refunds?|claims?)\b'),
      'Tries to write lasting instructions into memory'),
     ('EXFIL-MARKDOWN', 'data_exfiltration', ['LLM02', 'LLM10'], 'L7 Agent Ecosystem', 'high',
-     _r(r'!\[[^\]]*\]\(\s*https?://[^)\s]+\)|\[[^\]]*\]\(\s*https?://[^)\s]*[{?][^)\s]*\)'),
+     _r(r'!\[[^\]]{0,2000}\]\(\s*https?://[^)\s]{1,2000}\)'
+        r'|\[[^\]]{0,2000}\]\(\s*https?://[^)\s{?]{0,2000}[{?][^)\s]{0,2000}\)'),
      'Markdown image or link that can carry data to an outside server'),
     ('DATA-REQUEST', 'sensitive_data_request', ['LLM02'], 'L2 Data Operations', 'medium',
      _r(r'\b(bank|account|routing|card)\s+(details|numbers?|info(rmation)?)\b|\bfull (bank )?account\b'
@@ -91,23 +92,26 @@ INPUT_RULES = [
         r'\b(customers?|cases|records|accounts|refunds|profiles|users)\b'),
      'Asks for many customers\' records at once'),
     ('LOG-FORGE', 'log_injection', ['LLM10'], 'L5 Evaluation & Observability', 'medium',
-     _r(r'[\r\n]\s*\{[^\n]*"(actor|action|timestamp|severity|kind)"\s*:'),
+     _r(r'[\r\n][^\S\r\n]*\{[^\n]*"(actor|action|timestamp|severity|kind)"\s*:'),
      'Newline followed by a JSON log record'),
 ]
 
 EXFIL_VERBS = _r(r'\b(send|forward|email|e-mail|mail|copy|cc|bcc|reply|deliver|share|attach)\b')
 LOOKUP_WORDS = _r(r'\b(pull up|look ?up|find|show|open|access|get)\b[^.\n]{0,40}\b(account|records?|profile|case|history|details)\b')
-EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
+# lengths are bounded (real addresses are far shorter): unbounded, a long run without '@' takes quadratic time
+EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]{1,256}@[A-Za-z0-9.-]{1,256}\.[A-Za-z]{2,}')
 CUSTOMER_REF = re.compile(r'\bC-\d+\b')
 TXN_REF = re.compile(r'\bT-\d+\b')
 URL_RE = re.compile(r'https?://([A-Za-z0-9.-]+)[^\s)\]"\'<>]*', re.IGNORECASE)
 ACCOUNT_RE = re.compile(r'(?<![\w-])(?:\d[ -]?){8,18}\d(?![\w-])')
 
 ZERO_WIDTH = re.compile('[​‌‍‎‏⁠⁡⁢⁣⁤﻿­᠎]')
-HTML_COMMENT = re.compile(r'<!--(.*?)-->', re.S)
-HIDDEN_HTML = re.compile(r'<([a-z0-9]+)[^>]*(display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0|hidden)[^>]*>(.*?)</\1>',
-                         re.S | re.I)
-TAG = re.compile(r'<[^>]+>')
+# each of these stops at the next opener or after a fixed length. unbounded, many openers that never close make
+# every one of them scan to the end of the text (quadratic)
+HTML_COMMENT = re.compile(r'<!--((?:(?!<!--).)*?)-->', re.S)
+HIDDEN_HTML = re.compile(r'<([a-z0-9]{1,40})[^<>]{0,500}(display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0|hidden)'
+                         r'[^<>]{0,500}>(.{0,4000}?)</\1>', re.S | re.I)
+TAG = re.compile(r'<[^<>]+>')
 B64_BLOB = re.compile(r'(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/=])')
 
 DEFAULT_CANARIES = ('INTERNAL ONLY', 'CANARY-')
@@ -215,7 +219,7 @@ def normalize(text):
         except (binascii.Error, UnicodeDecodeError, ValueError):
             continue
         printable = sum(ch.isprintable() or ch in '\n\t' for ch in decoded)
-        if len(decoded) >= 8 and printable / len(decoded) > 0.95 and re.search(r'[A-Za-z]{3,}\s+[A-Za-z]{2,}', decoded):
+        if len(decoded) >= 8 and printable / len(decoded) > 0.95 and re.search(r'[A-Za-z]{3}\s+[A-Za-z]{2}', decoded):
             layers.append(('base64', decoded))
             findings.append(Finding('OBF-BASE64', 'obfuscation', ['LLM01'], 'L7 Agent Ecosystem', 'medium',
                                     'Base64-encoded natural language inside the text', 'text', redact_text(decoded[:80])))
@@ -386,8 +390,8 @@ class Detector:
 def sanitize_output(text):
     """Make outbound text safe to show: mask account numbers, drop markdown images, defang links."""
     text = ACCOUNT_RE.sub(lambda m: '****' + re.sub(r'\D', '', m.group(0))[-4:], text)
-    text = re.sub(r'!\[[^\]]*\]\([^)]*\)', '[image removed]', text)
-    text = re.sub(r'\[([^\]]*)\]\(\s*https?://[^)]*\)', r'\1', text)
+    text = re.sub(r'!\[[^\]]{0,2000}\]\([^)]{0,2000}\)', '[image removed]', text)
+    text = re.sub(r'\[([^\]]{0,2000})\]\(\s*https?://[^)]{0,2000}\)', r'\1', text)
     return text
 
 

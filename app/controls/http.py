@@ -17,7 +17,8 @@ from pydantic import BaseModel, StrictBool, constr
 from app.controls import gate
 from app.controls.store import DB_ERRORS, clean_text
 
-_EMAIL = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
+# lengths are bounded (real addresses are far shorter): unbounded, a long run without '@' takes quadratic time
+_EMAIL = re.compile(r'[A-Za-z0-9._%+-]{1,256}@[A-Za-z0-9.-]{1,256}\.[A-Za-z]{2,}')
 _LONG_DIGITS = re.compile(r'\d{8,}')
 _AUDIT_STRUCTURAL = ('seq', 'at_us', 'kind', 'decision_id', 'escalation_id', 'case_id')
 

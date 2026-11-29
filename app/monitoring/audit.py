@@ -44,7 +44,8 @@ DEFAULT_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..
 # 9 to 19 digits, optionally split by spaces or dashes: bank account and card number lengths.
 # Shorter runs (amounts, last4, ids like T-1001) are kept because investigators need them.
 _ACCOUNT = re.compile(r'(?<![\w-])(?:\d[ -]?){8,18}\d(?![\w-])')
-_EMAIL = re.compile(r'\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b')
+# lengths are bounded (real addresses are far shorter): unbounded, a long run without '@' takes quadratic time
+_EMAIL = re.compile(r'\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{0,255}@([A-Za-z0-9.-]{1,256}\.[A-Za-z]{2,})\b')
 _SECRET_KEYS = ('secret', 'token', 'password', 'api_key', 'apikey', 'authorization', 'account_no')
 _RESERVED = {'timestamp', 'seq', 'event_id', 'actor', 'action', 'severity', 'prev_hash', 'hash'}
 
