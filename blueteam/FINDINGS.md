@@ -13,6 +13,9 @@ retests it. Check IDs refer to `blueteam/run_retest.py`; HTTP tests are in
   Postgres backend and the fixes B12 and B13 (commit `21edf23`, SQLite).
 - `pg_store_tests_20261129T043821Z.txt`: `tests/test_pg_store.py` against a local Postgres 15. It
   runs the same checks on Postgres, except the three that open the SQLite file directly.
+- `retest_after_20261129T104712_268515Z.json` and `pg_store_tests_20261129T104712Z.txt`: both rerun
+  on commit `4cd9787`, after the RT-12 and RT-49 changes and on top of the RT-41 and RT-52 fixes.
+  26 checks; BT-HOLD01 and BT-RET01 are new.
 
 ## 1. Red-team tests
 
