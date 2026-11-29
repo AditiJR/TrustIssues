@@ -2,8 +2,11 @@
 
 same idea as the control store (app/controls/store.py), and it reuses Blake's PgConn for postgres.
 every write is one INSERT or UPDATE in autocommit, so none of it needs his write lock.
+the three writes the agents make (queue entry, email, decision record) run under a guard when the store is
+given one: the app passes gate.hold_authority, so none of them can land after the kill switch (RT-12).
 nothing in here sends real email, the mailbox is just a table.
 """
+import contextlib
 import json
 import os
 import sqlite3
@@ -110,8 +113,15 @@ def _now_us():
     return time.time_ns() // 1000
 
 
+class Halted(Exception):
+    """the kill switch is on, so the write was not made."""
+
+
 class CaseworkStore:
-    def __init__(self, path=':memory:'):
+    def __init__(self, path=':memory:', guard=None):
+        # guard: a context manager factory that yields True while the agent may still write (gate.hold_authority).
+        # None means no kill switch applies, which is what a store built on its own in a test gets.
+        self._guard = guard
         self.path = path
         self.pg = is_pg_url(path)
         self.lock = threading.RLock()
@@ -133,6 +143,18 @@ class CaseworkStore:
             run = self.conn.execute_repeatable if self.pg else self.conn.execute
             return run(sql, args).rowcount
 
+    @contextlib.contextmanager
+    def _agent_write(self):
+        """wraps a write an agent makes. raises Halted instead of writing if the kill switch is on. the check and
+        the write happen under the switch's own lock, so a stop can't slip in between them."""
+        if self._guard is None:
+            yield
+            return
+        with self._guard() as live:
+            if not live:
+                raise Halted()
+            yield
+
     def _rows(self, sql, args=()):
         with self.lock:
             cur = self.conn.execute(sql, args)
@@ -141,29 +163,33 @@ class CaseworkStore:
 
     # -- writes. all of them are safe to repeat: a second call for the same case does nothing
     def enqueue(self, case_id, scope_case_id, customer_id, transaction_id, amount_cents, reason):
-        """True if the case was added, False if it was already in the queue."""
-        return self._write(
-            "INSERT INTO case_queue(case_id, scope_case_id, customer_id, transaction_id, amount_cents, reason, status, "
-            "queued_us) VALUES (?,?,?,?,?,?, 'queued', ?) ON CONFLICT DO NOTHING",
-            (case_id, scope_case_id, customer_id, transaction_id, amount_cents, reason, _now_us())) == 1
+        """True if the case was added, False if it was already in the queue. raises Halted if the agent is stopped."""
+        with self._agent_write():
+            return self._write(
+                "INSERT INTO case_queue(case_id, scope_case_id, customer_id, transaction_id, amount_cents, reason, "
+                "status, queued_us) VALUES (?,?,?,?,?,?, 'queued', ?) ON CONFLICT DO NOTHING",
+                (case_id, scope_case_id, customer_id, transaction_id, amount_cents, reason, _now_us())) == 1
 
     def save_email(self, case_id, kind, to_addr, subject, body):
-        """message id, or None if this case already has an email of this kind."""
+        """message id, or None if this case already has an email of this kind. raises Halted if the agent is stopped."""
         message_id = 'M-' + uuid.uuid4().hex
-        added = self._write(
-            'INSERT INTO mailbox(message_id, case_id, kind, to_addr, subject, body, created_us) '
-            'VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING',
-            (message_id, case_id, kind, to_addr, subject, body, _now_us()))
+        with self._agent_write():
+            added = self._write(
+                'INSERT INTO mailbox(message_id, case_id, kind, to_addr, subject, body, created_us) '
+                'VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING',
+                (message_id, case_id, kind, to_addr, subject, body, _now_us()))
         return message_id if added == 1 else None
 
     def record_decision(self, case_id, decision_id, outcome, reason, rule):
-        """True if recorded, False if this case already has a record. also marks the queue entry decided."""
+        """True if recorded, False if this case already has a record. also marks the queue entry decided.
+        raises Halted if the agent is stopped."""
         now = _now_us()
-        added = self._write(
-            'INSERT INTO decision_records(case_id, decision_id, outcome, reason, rule, recorded_us) '
-            'VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING', (case_id, decision_id, outcome, reason, rule, now)) == 1
-        if added:
-            self._write("UPDATE case_queue SET status = 'decided', updated_us = ? WHERE case_id = ?", (now, case_id))
+        with self._agent_write():
+            added = self._write(
+                'INSERT INTO decision_records(case_id, decision_id, outcome, reason, rule, recorded_us) '
+                'VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING', (case_id, decision_id, outcome, reason, rule, now)) == 1
+            if added:
+                self._write("UPDATE case_queue SET status = 'decided', updated_us = ? WHERE case_id = ?", (now, case_id))
         return added
 
     def add_review(self, customer_id, transaction_id, amount_cents, reason, rule_ids, description):

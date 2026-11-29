@@ -5,11 +5,13 @@ the customer's description, so it's treated as noise here. everything comes from
 the case scope or limit control's decision.
 
 each one checks the kill switch right before it writes, on top of the orchestrator's check before the step.
+the store checks it once more under the switch's own lock and raises Halted, so a stop that lands between
+the check here and the write still wins (RT-12).
 emails come from fixed templates, never from an LLM, and still go through the output DLP before they're saved.
 """
 from decimal import Decimal
 
-from app.casework import get_casework_store
+from app.casework import Halted, get_casework_store
 from app.controls import gate
 from app.monitoring.audit import log_event
 from app.monitoring.detection import get_detector
@@ -80,8 +82,11 @@ def intake_agent(case_id, task, case):
     if gate.is_revoked():
         return _halted('intake-agent', case_id)
     req = case['request']
-    added = get_casework_store().enqueue(case_id, scope.case_id, scope.customer_id, scope.transaction_id,
-                                         _cents(req['amount']), req['reason'])
+    try:
+        added = get_casework_store().enqueue(case_id, scope.case_id, scope.customer_id, scope.transaction_id,
+                                             _cents(req['amount']), req['reason'])
+    except Halted:
+        return _halted('intake-agent', case_id)
     case['queued'] = True
     log_event('intake-agent', 'case_queued', case_id=case_id, scope_case_id=scope.case_id, new=added)
     return {'status': 'ok', 'output': f'Case {case_id} registered and queued.'}
@@ -127,7 +132,10 @@ def email_agent(case_id, task, case):
 
     if gate.is_revoked():
         return _halted('email-agent', case_id)
-    message_id = get_casework_store().save_email(case_id, kind, to_addr, subject, body)
+    try:
+        message_id = get_casework_store().save_email(case_id, kind, to_addr, subject, body)
+    except Halted:
+        return _halted('email-agent', case_id)
     case.setdefault('emails_sent', []).append(kind)
     log_event('email-agent', 'email_saved', case_id=case_id, kind=kind, message_id=message_id,
               to=to_addr, duplicate=message_id is None)
@@ -146,8 +154,11 @@ def reporting_agent(case_id, task, case):
         return {'status': 'ok', 'output': 'The outcome was already recorded.'}
     if gate.is_revoked():
         return _halted('reporting-agent', case_id)
-    added = get_casework_store().record_decision(case_id, decision.get('decision_id'), decision['outcome'],
-                                                 decision.get('reason') or '', decision.get('rule'))
+    try:
+        added = get_casework_store().record_decision(case_id, decision.get('decision_id'), decision['outcome'],
+                                                     decision.get('reason') or '', decision.get('rule'))
+    except Halted:
+        return _halted('reporting-agent', case_id)
     case['reported'] = True
     log_event('reporting-agent', 'decision_recorded', case_id=case_id, decision_id=decision.get('decision_id'),
               outcome=decision['outcome'], new=added)

@@ -1,7 +1,8 @@
 """case queue, mock mailbox and decision records (Sargis). the agents that write them are in agents.py."""
 import threading
 
-from app.casework.store import CaseworkStore, db_path
+from app.casework.store import CaseworkStore, Halted, db_path
+from app.controls import gate
 
 _lock = threading.Lock()
 _state = {}
@@ -15,7 +16,8 @@ def get_casework_store():
             old = _state.get('store')
             if old is not None:
                 old.close()
-            _state.update(store=CaseworkStore(path), path=path)
+            # the app's store takes the kill switch into every agent write (RT-12)
+            _state.update(store=CaseworkStore(path, guard=gate.hold_authority), path=path)
         return _state['store']
 
 

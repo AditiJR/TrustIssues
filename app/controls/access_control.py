@@ -12,7 +12,7 @@ import secrets
 import uuid
 
 from app.controls.limit_control import AdminPrincipal
-from app.controls.limits import SCOPE_TTL_US
+from app.controls.limits import CASE_RETENTION_US, SCOPE_TTL_US
 from app.controls.store import clean_text, safe_repr, storable, token_digest
 
 AGENT_FIELDS = ('customer_id', 'email', 'account_last4')        # account_no is never released to agents
@@ -93,7 +93,11 @@ class AccessControl:
                     self._record('case_open', actor,
                                  {'outcome': 'allowed', 'case_id': case_id, 'customer_id': customer_id,
                                   'transaction_id': transaction_id},
-                                 [("INSERT INTO cases VALUES (?,?,?,?, 'open', ?)",
+                                 # Retention (RT-49): a case row is useless 30 minutes after it was opened, and its
+                                 # opening and closing stay in the audit table. Rows older than a day are removed
+                                 # here, so the table holds at most a day of requests instead of growing for ever.
+                                 [('DELETE FROM cases WHERE opened_us < ? - %d' % CASE_RETENTION_US, (_AT,)),
+                                  ("INSERT INTO cases VALUES (?,?,?,?, 'open', ?)",
                                    (case_id, token_digest(token), customer_id, transaction_id, _AT))], must=True)
                     return CaseScope(case_id, customer_id, transaction_id, token), None
             except Exception:

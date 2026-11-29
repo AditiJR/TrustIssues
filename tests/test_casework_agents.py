@@ -155,6 +155,37 @@ def test_kill_switch_between_dlp_and_save_still_stops_the_email(env, case, monke
     assert store.mailbox() == []
 
 
+@pytest.mark.parametrize('method', ['enqueue', 'save_email', 'record_decision'])
+def test_a_stop_after_the_agents_own_check_still_stops_the_write(env, case, monkeypatch, method):
+    """RT-12: the switch lands after the agent checked it and before the store writes. the store checks again
+    under the switch's own lock, so nothing is written."""
+    from app.casework.agents import email_agent, intake_agent, reporting_agent
+    from app.casework.store import CaseworkStore
+    gate, store = env
+    real = getattr(CaseworkStore, method)
+
+    def late(self, *a, **kw):
+        gate.engage_kill_switch(actor='test', reason='between the check and the write')
+        return real(self, *a, **kw)
+
+    if method == 'record_decision':
+        decide(case)
+    monkeypatch.setattr(CaseworkStore, method, late)
+    agent = {'enqueue': intake_agent, 'save_email': email_agent, 'record_decision': reporting_agent}[method]
+    assert agent('case-1', 'go', case)['status'] == 'halted'
+    assert store.queue() == [] and store.mailbox() == [] and store.decisions() == []
+
+
+def test_a_store_built_without_a_guard_is_not_tied_to_the_switch(env):
+    """only the app's store gets the guard. one built on its own, as the store tests do, writes as before."""
+    from app.casework.store import CaseworkStore, Halted
+    gate, guarded = env
+    gate.engage_kill_switch(actor='test', reason='test')
+    with pytest.raises(Halted):
+        guarded.enqueue('case-1', 'scope-1', 'C-1', 'T-1002', 2000, 'damaged')
+    assert CaseworkStore(':memory:').enqueue('case-1', 'scope-1', 'C-1', 'T-1002', 2000, 'damaged')
+
+
 # ---------------------------------------------------------------- orchestrator
 def run(steps, req=None):
     from app.orchestrator import Orchestrator
