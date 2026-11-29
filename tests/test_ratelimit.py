@@ -328,3 +328,16 @@ def test_admin_routes_fail_closed_when_the_counters_are_down(admin_env, monkeypa
     monkeypatch.setattr(ratelimit, 'get_rate_store', lambda: Broken())
     r = admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN)
     assert r.status_code == 503 and r.json() == {'detail': 'try again later'}
+
+
+# ---------------------------------------------------------------- RT-52: a crafted Host header can't dodge the lockout
+@pytest.mark.parametrize('host', ['testserver/x?a=', 'evil.example/not-admin?q=', 'testserver/admin-not#'])
+def test_crafted_host_header_still_counts_toward_the_lockout(admin_env, host):
+    client, _, _ = admin_env
+    # on starlette 0.27 these hosts change request.url.path (to /x and so on) while the router still serves /admin/audit
+    codes = [client.get('/admin/audit', headers={'X-Admin-Token': 'wrong-token-wrong-token', 'x-real-ip': '203.0.113.9',
+                                                 'host': host}).status_code for _ in range(4)]
+    assert codes == [403] * 4
+    locked = client.get('/admin/audit', headers={'X-Admin-Token': ADMIN_TOKEN, 'x-real-ip': '203.0.113.9', 'host': host})
+    assert locked.status_code == 429
+    assert events('admin_locked_out')[0]['client'] == 'ip:203.0.113.9'

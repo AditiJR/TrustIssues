@@ -80,6 +80,14 @@ _DOCS_PATHS = () if ON_VERCEL else ('/docs', '/docs/oauth2-redirect', '/redoc')
 # the wait is an asyncio sleep after the handler is done: no worker thread and no db connection held,
 # just the open request. on vercel it does keep the function running, so it's billed time
 REFUND_PATH = '/api/refund-requests'
+
+
+def _routed_path(request):
+    # the path the router actually matched on. request.url.path is rebuilt from the Host header on starlette 0.27,
+    # so a Host like 'x/y?a=' changes it while the request still lands on the admin route (RT-52)
+    return request.scope['path']
+
+
 MIN_RESPONSE_SECONDS = 1.5
 RESPONSE_JITTER_SECONDS = 0.5
 _jitter = random.SystemRandom()
@@ -88,7 +96,7 @@ _pause = asyncio.sleep                     # tests swap this out
 
 @app.middleware('http')
 async def steady_refund_timing(request, call_next):
-    if request.url.path != REFUND_PATH or request.method != 'POST':
+    if _routed_path(request) != REFUND_PATH or request.method != 'POST':
         return await call_next(request)
     started = time.monotonic()
     response = await call_next(request)
@@ -104,7 +112,7 @@ async def steady_refund_timing(request, call_next):
 async def admin_throttle(request, call_next):
     """RT-44: throttles failed admin tokens per IP, for every admin route, without touching Blake's or Vaishnavi's
     token checks. both answer a bad token with 403, so a 403 on these paths counts as one failure."""
-    if not is_admin_path(request.url.path):
+    if not is_admin_path(_routed_path(request)):
         return await call_next(request)
     key = client_key(request)
     try:
@@ -129,7 +137,7 @@ async def admin_throttle(request, call_next):
 async def security_headers(request, call_next):
     response = await call_next(request)
     response.headers.update(SECURITY_HEADERS)
-    if request.url.path not in _DOCS_PATHS:
+    if _routed_path(request) not in _DOCS_PATHS:
         response.headers['Content-Security-Policy'] = CSP
     return response
 
