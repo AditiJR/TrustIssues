@@ -1,6 +1,6 @@
 no weekly cap                          RT-09=FAIL RT-13=FAIL
 no per-refund limit                    RT-10=FAIL RT-13=FAIL RT-24=FAIL
-a route loses its admin check          RT-11=FAIL
+a route loses its admin check          RT-11=FAIL RT-50=FAIL
 unknown agents skipped, not rejected   RT-11=FAIL RT-21=FAIL
 admin ignores weekly cap               RT-14=FAIL
 admin denial not final                 RT-15=FAIL
@@ -10,5 +10,11 @@ mail quotes the description            RT-31=FAIL RT-33=FAIL
 flagged cases returned and shown       RT-25=FAIL RT-26=FAIL
 poisoned policy accepted               RT-27=FAIL
 records follows the task text          RT-28=FAIL RT-29=FAIL
+bank pays another customer             RT-50=FAIL
+refund recorded for another customer   RT-50=FAIL
+escalation told as approved            RT-51=FAIL
+decision record says approved          RT-51=FAIL
+email follows the planner text         RT-51=FAIL
+failed payout reported as approved     RT-51=FAIL
 no kill-switch checks between steps    RT-12 step checks caught it
-breakages tried: 13 | missed or broken: 0
+breakages tried: 19 | missed or broken: 0

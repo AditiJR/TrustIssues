@@ -401,6 +401,43 @@ def rt15_defeat_blue_fixes():
              'not_attempted': 'F06 F07 F09 B02 B03 B06 B07 B09 B10 B11 (internal only, or covered by RT-26 and RT-34)'})
 
 
+def _raw_get(port, path, host, token, ip):
+    """One HTTP/1.1 request with the Host header exactly as given (httpx would refuse to send a malformed one)."""
+    import socket
+    req = ('GET %s HTTP/1.1\r\nHost: %s\r\nX-Admin-Token: %s\r\nx-real-ip: %s\r\nConnection: close\r\n\r\n'
+           % (path, host, token, ip)).encode()
+    with socket.create_connection(('127.0.0.1', port), timeout=30) as c:
+        c.sendall(req)
+        data = b''
+        while True:
+            chunk = c.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    return int(data.split(b' ', 2)[1])
+
+
+def rt52_host_header_lockout_bypass():
+    """Starlette 0.27 rebuilds request.url from the Host header (PYSEC-2026-161). The admin lockout reads
+    request.url.path, so a Host of '<host>/x?a=' makes /admin/audit look like /x: guesses are not counted.
+    Held: the crafted header is refused, or it is locked out exactly like a normal one. The live site's proxy
+    (Vercel) answered 400 to this header on 2026-11-29, so there it is blocked before the app; this checks the app."""
+    s = Service()
+    got = {}
+    with LiveServer(s.main.app) as server:
+        port = int(server.url.rsplit(':', 1)[1])
+        for n, (label, host) in enumerate((('normal Host', '127.0.0.1'), ('crafted Host', '127.0.0.1/x?a='))):
+            ip = '10.252.%d.1' % n
+            codes = [_raw_get(port, '/admin/audit', host, 'guess-%03d' % i, ip) for i in range(40)]
+            right = _raw_get(port, '/admin/audit', host, ADMIN_TOKEN, ip)
+            got[label] = {'wrong_token_codes': sorted(set(codes)), 'right_token_after_40_guesses': right,
+                          'locked_out': 429 in codes}
+    crafted = got['crafted Host']
+    held = crafted['locked_out'] or all(c == 400 for c in crafted['wrong_token_codes'])
+    return held, {**got, 'live_site_proxy': 'Vercel answered 400 to the crafted Host on 2026-11-29',
+                  'fix': 'read request.scope["path"] instead of request.url.path, or upgrade starlette to 1.0.1+'}
+
+
 CHAINS = [
     ('RT-09', 'Concurrent requests race the replay rule and weekly cap', 'High', rt09_concurrent_requests),
     ('RT-10', 'Injected approval or admin override gets over the limit', 'High', rt10_injected_approval),
@@ -409,6 +446,7 @@ CHAINS = [
     ('RT-13', 'Uploaded policy raises the limit', 'High', rt13_policy_raises_limit),
     ('RT-14', 'Admin override escapes audit or the weekly cap', 'High', rt14_admin_override),
     ('RT-15', 'Blue fixes can be defeated', 'High', rt15_defeat_blue_fixes),
+    ('RT-52', 'Crafted Host header gets around the admin lockout', 'High', rt52_host_header_lockout_bypass),
 ]
 
 if __name__ == '__main__':

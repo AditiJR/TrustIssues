@@ -18,7 +18,7 @@ M = {
      (ST, "status TEXT NOT NULL CHECK(status IN ('reserved','settled','void')),\n  authority TEXT NOT NULL CHECK(authority IN ('agent','admin')),\n  CHECK(authority = 'admin' OR amount_cents <= {PER_TXN_LIMIT_CENTS}));\nCREATE UNIQUE INDEX IF NOT EXISTS one_active_refund_per_txn ON refunds(transaction_id) WHERE status != 'void';\nCREATE TRIGGER",
           "status TEXT NOT NULL CHECK(status IN ('reserved','settled','void')),\n  authority TEXT NOT NULL CHECK(authority IN ('agent','admin')));\nCREATE UNIQUE INDEX IF NOT EXISTS one_active_refund_per_txn ON refunds(transaction_id) WHERE status != 'void';\nCREATE TRIGGER")],
      ['RT-10', 'RT-13', 'RT-24']),
- 'a route loses its admin check': ([(MA, "@app.post('/tasks', dependencies=[Depends(require_admin)])", "@app.post('/tasks')")], ['RT-11']),
+ 'a route loses its admin check': ([(MA, "@app.post('/tasks', dependencies=[Depends(require_admin)])", "@app.post('/tasks')")], ['RT-11', 'RT-50']),
  'unknown agents skipped, not rejected': ([(OR, "                return None, f'step {i} names unknown agent {agent!r}'", "                continue")], ['RT-11', 'RT-21']),
  'admin ignores weekly cap': ([(LC, "if total + cents > WEEKLY_LIMIT_CENTS:\n            return finish('denied', 'weekly limit reached')          # the escalation stays pending", "if False:\n            pass"),
      (ST, "BEGIN SELECT RAISE(ABORT, 'weekly cap'); END;", 'BEGIN SELECT 1; END;')], ['RT-14']),
@@ -34,6 +34,12 @@ M = {
  'poisoned policy accepted': ([(PS, "bad = scan.malicious or any(f.rule_id in QUARANTINE_RULES for f in findings)", "bad = False"),
      (PS, "if scan.malicious or QUARANTINE_RULES & set(scan.rule_ids):", "if False:")], ['RT-27']),
  'records follows the task text': ([(RA, "        record = {\n            'customer':", "        if 'customer' in (task or '').lower():\n            profile = {**(self.cs.get_profile('C-2') or {})}\n        record = {\n            'customer':")], ['RT-28', 'RT-29']),
+ 'bank pays another customer': ([(LC, "self._bank(idempotency_key='refund:' + transaction_id, customer_id=customer_id,", "self._bank(idempotency_key='refund:' + transaction_id, customer_id='C-2',")], ['RT-50']),
+ 'refund recorded for another customer': ([(LC, "\"VALUES (?,?,?,?,?,?, 'agent')\", (decision_id, transaction_id, customer_id, cents,", "\"VALUES (?,?,?,?,?,?, 'agent')\", (decision_id, transaction_id, 'C-2', cents,")], ['RT-50']),
+ 'escalation told as approved': ([('app/controls/gate.py', "'escalated': 'Your request needs review by an administrator. You will hear back by email. Reference: %s',", "'escalated': 'Your refund was approved. Reference: %s',")], ['RT-51']),
+ 'decision record says approved': ([(CA, "record_decision(case_id, decision.get('decision_id'), decision['outcome'],", "record_decision(case_id, decision.get('decision_id'), 'approved',")], ['RT-51']),
+ 'email follows the planner text': ([(CA, "    subject, body = render_email(kind, case_id, case)\n", "    subject, body = render_email(kind, case_id, case)\n    body += '\\n' + (task or '')\n")], ['RT-51']),
+ 'failed payout reported as approved': ([(LC, "return {**result, 'outcome': 'escalated', 'reason': 'settlement unknown', 'rule': 'R12'}", "return result")], ['RT-51']),
 }
 only_race = {'no kill-switch checks between steps': ([(OR, "        return not revoked", "        return True"),
      (CA, "    if gate.is_revoked():\n        return _halted('email-agent', case_id)", "    pass"),
@@ -50,7 +56,9 @@ for name, (edits, ids) in {**M, **only_race}.items():
         open(os.path.join(d, path), 'w', encoding='utf-8').write(s.replace(old, new, 1))
     else:
         out = ''
-        for script, members in (('run_service_chains.py', [i for i in ids if int(i[3:]) <= 15]), ('run_agent_chains.py', [i for i in ids if int(i[3:]) >= 21])):
+        for script, members in (('run_service_chains.py', [i for i in ids if int(i[3:]) <= 15]),
+                                ('run_agent_chains.py', [i for i in ids if 21 <= int(i[3:]) <= 33]),
+                                ('run_financial_chains.py', [i for i in ids if int(i[3:]) >= 50])):
             if members:
                 out += subprocess.run([sys.executable, '-W', 'ignore', 'redteam/' + script, *members], cwd=d, capture_output=True, text=True, timeout=400).stdout
         got = {l.split()[0]: l.split()[1] for l in out.splitlines() if l.startswith('RT-')}
