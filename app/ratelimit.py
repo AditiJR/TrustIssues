@@ -28,6 +28,12 @@ PER_IP_DAY = (86400, 400)
 GLOBAL = (('global:minute', 60, 120),     # at most 2 planner calls a second, however many IPs
           ('global:day', 86400, 2000))    # and a ceiling on the daily Claude bill
 
+# failed admin tokens (RT-44): more than 30 in 15 minutes from one IP locks that IP out of every admin route for an
+# hour, right token included, so guessing can't just carry on. 30 because Red's RT-34 legitimately sends 29
+ADMIN_FAILS = (900, 30)
+ADMIN_LOCK_SECONDS = 3600
+ADMIN_PATHS = ('/admin', '/logs', '/tasks', '/tests')
+
 MINUTE_ROWS_KEPT = 3600                   # cleanup: minute counters older than an hour go
 DAY_ROWS_KEPT = 2 * 86400                 # daily counters stay two days
 
@@ -65,6 +71,12 @@ class RateLimitStore:
         """count one request and return the new total. one atomic upsert, so instances can't race."""
         with self.lock:
             return self._count(_HIT, (bucket, window_start)).fetchone()[0]
+
+    def latest(self, bucket):
+        """newest window_start for a bucket, or None. the admin lock stores its end time there."""
+        with self.lock:
+            rows = self.conn.execute('SELECT MAX(window_start) FROM rate_counters WHERE bucket = ?', (bucket,)).fetchall()
+        return rows[0][0] if rows else None
 
     def cleanup(self, now):
         # every daily bucket ends in ':day' (global:day and each IP's), so the hourly sweep has to skip them
@@ -166,3 +178,28 @@ def global_rate_limit(request: Request):
     """the limits shared by everyone. the endpoint calls this itself, after the form has validated, so junk
     that costs nothing can't use up the budget. it only runs for requests the IP limit let through."""
     _enforce(client_key(request), GLOBAL)
+
+
+# ---------------------------------------------------------------- failed admin tokens (RT-44)
+def is_admin_path(path):
+    return any(path == p or path.startswith(p + '/') for p in ADMIN_PATHS)
+
+
+def admin_lock_remaining(key):
+    """seconds left on this IP's admin lockout, 0 if it isn't locked."""
+    until = get_rate_store().latest('adminlock:' + key)
+    now = int(_now())
+    return until - now if until and until > now else 0
+
+
+def record_admin_failure(key):
+    """one failed admin attempt from this IP. the one that goes over the limit starts the lockout."""
+    window, limit = ADMIN_FAILS
+    now = int(_now())
+    store = get_rate_store()
+    hits = store.hit('adminfail:' + key, now - now % window)
+    if hits == limit + 1:
+        # the lock row's window_start is when the lock ends. cleanup drops it an hour after that
+        store.hit('adminlock:' + key, now + ADMIN_LOCK_SECONDS)
+        log_event('rate-limit', 'admin_locked_out', severity='high', client=key, failures=hits,
+                  locked_seconds=ADMIN_LOCK_SECONDS)

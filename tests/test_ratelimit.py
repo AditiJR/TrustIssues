@@ -249,3 +249,80 @@ def test_store_down_fails_closed(env, monkeypatch):
     assert r.status_code == 503 and r.json() == {'detail': 'try again later'}
     assert planner.calls == []
     assert events('rate_limit_unavailable')[0]['error'] == 'OperationalError'
+
+
+# ---------------------------------------------------------------- RT-44: failed admin tokens
+ADMIN_TOKEN = 'ratelimit-admin-token-0123456789'
+
+
+@pytest.fixture
+def admin_env(env, monkeypatch):
+    client, planner, clock, ratelimit = env
+    monkeypatch.setenv('TRUSTISSUES_ADMIN_TOKEN', ADMIN_TOKEN)
+    monkeypatch.setenv('VERCEL', '1')
+    monkeypatch.setattr(ratelimit, 'ADMIN_FAILS', (900, 3))
+    return client, clock, ratelimit
+
+
+def admin_get(client, path, ip, token='wrong-token-wrong-token'):
+    return client.get(path, headers={'X-Admin-Token': token, 'x-real-ip': ip})
+
+
+def test_real_admin_limits():
+    from app import ratelimit
+    assert ratelimit.ADMIN_FAILS == (900, 30) and ratelimit.ADMIN_LOCK_SECONDS == 3600
+
+
+def test_too_many_failed_tokens_lock_the_ip_out(admin_env):
+    client, _, _ = admin_env
+    codes = [admin_get(client, '/admin/audit', '203.0.113.9').status_code for _ in range(4)]
+    assert codes == [403] * 4                                        # the 4th goes over the limit and starts the lock
+    r = admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN)  # right token, still locked
+    assert r.status_code == 429 and int(r.headers['retry-after']) == 3600
+    assert r.headers['x-content-type-options'] == 'nosniff'
+    assert admin_get(client, '/admin/audit', '198.51.100.2', ADMIN_TOKEN).status_code == 200   # other IPs are fine
+    [e] = events('admin_locked_out')
+    assert e['client'] == 'ip:203.0.113.9'
+
+
+def test_failures_on_blake_and_vaishnavi_routes_count_together(admin_env):
+    client, _, _ = admin_env
+    for path in ('/admin/audit', '/admin/policies', '/logs', '/admin/escalations'):
+        assert admin_get(client, path, '203.0.113.9').status_code == 403
+    assert admin_get(client, '/admin/detections', '203.0.113.9', ADMIN_TOKEN).status_code == 429
+
+
+def test_lock_ends_after_an_hour(admin_env):
+    client, clock, _ = admin_env
+    for _ in range(4):
+        admin_get(client, '/admin/audit', '203.0.113.9')
+    clock[0] += 3599
+    assert admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN).status_code == 429
+    clock[0] += 2
+    assert admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN).status_code == 200
+
+
+def test_a_few_typos_do_not_lock_anyone_out(admin_env):
+    client, _, _ = admin_env
+    for _ in range(3):
+        admin_get(client, '/admin/audit', '203.0.113.9')
+    assert admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN).status_code == 200
+    assert events('admin_locked_out') == []
+
+
+def test_refund_route_is_not_an_admin_route(admin_env):
+    from app.ratelimit import is_admin_path
+    assert not is_admin_path('/api/refund-requests') and not is_admin_path('/administrator')
+    assert is_admin_path('/admin') and is_admin_path('/admin/kill-switch') and is_admin_path('/tests/rt-01')
+
+
+def test_admin_routes_fail_closed_when_the_counters_are_down(admin_env, monkeypatch):
+    client, _, ratelimit = admin_env
+
+    class Broken:
+        def latest(self, *a):
+            raise sqlite3.OperationalError('database is locked')
+
+    monkeypatch.setattr(ratelimit, 'get_rate_store', lambda: Broken())
+    r = admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN)
+    assert r.status_code == 503 and r.json() == {'detail': 'try again later'}

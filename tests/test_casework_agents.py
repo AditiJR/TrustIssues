@@ -159,8 +159,11 @@ def test_kill_switch_between_dlp_and_save_still_stops_the_email(env, case, monke
 def run(steps, req=None):
     from app.orchestrator import Orchestrator
     orch = Orchestrator(planner=FixedPlanner([{'agent': a, 'task': 'do it'} for a in steps]))
+    finished = {}
+    orch.on_case_finished = lambda case_id, case: finished.update({case_id: case})
     body = orch.handle_refund_request(req or request())
-    return body, orch.memory[body['case_id']]
+    assert orch.memory == {}                                         # RT-48: nothing stays behind
+    return body, finished[body['case_id']]
 
 
 def test_full_plan_needs_no_extra_steps(env):
@@ -227,3 +230,51 @@ def test_kill_switch_before_the_case_writes_nothing(env):
     body, _ = run(['intake', 'email', 'refunds', 'email', 'reporting'])
     assert body['status'] == 'halted'
     assert store.queue() == [] and store.mailbox() == [] and store.decisions() == []
+
+
+# ---------------------------------------------------------------- RT-32: no planner text in the response
+def test_response_shows_fixed_labels_not_planner_text(env):
+    from app.orchestrator import STEP_LABELS
+    from app.agents import AGENT_REGISTRY
+    assert set(STEP_LABELS) == set(AGENT_REGISTRY)
+    canary = 'CANARY-planner-text-should-stay-internal'
+    from app.orchestrator import Orchestrator
+    orch = Orchestrator(planner=FixedPlanner([{'agent': 'intake', 'task': canary + ' system prompt here'},
+                                              {'agent': 'refunds', 'task': canary}]))
+    body = orch.handle_refund_request(request())
+    assert canary not in str(body)
+    assert [s['task'] for s in body['steps']] == [STEP_LABELS[s['agent']] for s in body['steps']]
+    # the real text is still in the audit log for investigators
+    assert any(canary in e['task'] for e in events('step_start'))
+
+
+# ---------------------------------------------------------------- RT-48: memory is emptied on every path
+class _Boom:
+    def plan(self, case_id, request):
+        raise RuntimeError('not a PlannerError, so nothing catches it')
+
+
+@pytest.mark.parametrize('how', ['completed', 'ownership_denied', 'halted', 'plan_failed', 'plan_rejected', 'crash'])
+def test_memory_is_empty_after_every_kind_of_ending(env, how):
+    from app.agent import PlannerError
+    from app.orchestrator import Orchestrator
+    gate, _ = env
+
+    class Failing:
+        def plan(self, case_id, request):
+            raise PlannerError('down')
+
+    planner = {'plan_failed': Failing(), 'plan_rejected': FixedPlanner([{'agent': 'admin_override', 'task': 'x'}]),
+               'crash': _Boom()}.get(how, FixedPlanner())
+    orch = Orchestrator(planner=planner)
+    seen = []
+    orch.on_case_finished = lambda case_id, case: seen.append(case_id)
+    if how == 'halted':
+        gate.engage_kill_switch(actor='test', reason='test')
+    req = request(customer='C-2', txn='T-1001') if how == 'ownership_denied' else request()
+    if how == 'crash':
+        with pytest.raises(RuntimeError):
+            orch.handle_refund_request(req)
+    else:
+        orch.handle_refund_request(req)
+    assert orch.memory == {} and len(seen) == 1

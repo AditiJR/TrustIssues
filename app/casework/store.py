@@ -1,9 +1,10 @@
-"""case queue, mock mailbox and decision records. sqlite locally, postgres when given a postgres:// url.
+"""case queue, mock mailbox, decision records and the review queue. sqlite locally, postgres when given a postgres:// url.
 
 same idea as the control store (app/controls/store.py), and it reuses Blake's PgConn for postgres.
 every write is one INSERT or UPDATE in autocommit, so none of it needs his write lock.
 nothing in here sends real email, the mailbox is just a table.
 """
+import json
 import os
 import sqlite3
 import threading
@@ -29,6 +30,11 @@ CREATE TABLE IF NOT EXISTS decision_records(
   case_id TEXT PRIMARY KEY, decision_id TEXT,
   outcome TEXT NOT NULL CHECK(outcome IN ('approved','escalated','denied')),
   reason TEXT NOT NULL, rule TEXT, recorded_us BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS review_queue(
+  review_id TEXT PRIMARY KEY, customer_id TEXT NOT NULL, transaction_id TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL, reason TEXT NOT NULL, rule_ids TEXT NOT NULL, description TEXT,
+  status TEXT NOT NULL CHECK(status IN ('pending','reviewed')), created_us BIGINT NOT NULL,
+  reviewed_us BIGINT, review_note TEXT);
 """
 
 # sent mail and decision records are history, so nobody gets to rewrite them
@@ -37,6 +43,13 @@ CREATE TRIGGER IF NOT EXISTS mailbox_no_update BEFORE UPDATE ON mailbox BEGIN SE
 CREATE TRIGGER IF NOT EXISTS mailbox_no_delete BEFORE DELETE ON mailbox BEGIN SELECT RAISE(ABORT, 'mailbox is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS decisions_no_update BEFORE UPDATE ON decision_records BEGIN SELECT RAISE(ABORT, 'decision records are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON decision_records BEGIN SELECT RAISE(ABORT, 'decision records are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS reviews_no_delete BEFORE DELETE ON review_queue BEGIN SELECT RAISE(ABORT, 'review queue is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS reviews_only_mark BEFORE UPDATE ON review_queue
+WHEN OLD.status != 'pending' OR NEW.status != 'reviewed' OR NEW.review_id IS NOT OLD.review_id
+  OR NEW.customer_id IS NOT OLD.customer_id OR NEW.transaction_id IS NOT OLD.transaction_id
+  OR NEW.amount_cents IS NOT OLD.amount_cents OR NEW.reason IS NOT OLD.reason OR NEW.rule_ids IS NOT OLD.rule_ids
+  OR NEW.description IS NOT OLD.description OR NEW.created_us IS NOT OLD.created_us
+BEGIN SELECT RAISE(ABORT, 'a review can only be marked reviewed, once'); END;
 """
 
 PG_SCHEMA = _TABLES + """
@@ -47,6 +60,21 @@ CREATE TRIGGER mailbox_append_only BEFORE UPDATE OR DELETE ON mailbox FOR EACH R
 DROP TRIGGER IF EXISTS decisions_append_only ON decision_records;
 CREATE TRIGGER decisions_append_only BEFORE UPDATE OR DELETE ON decision_records
   FOR EACH ROW EXECUTE FUNCTION casework_append_only();
+CREATE OR REPLACE FUNCTION review_queue_guard() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'review queue is append-only'; END IF;
+  IF OLD.status <> 'pending' OR NEW.status <> 'reviewed'
+     OR (NEW.review_id, NEW.customer_id, NEW.transaction_id, NEW.amount_cents, NEW.reason, NEW.rule_ids,
+         NEW.description, NEW.created_us)
+        IS DISTINCT FROM (OLD.review_id, OLD.customer_id, OLD.transaction_id, OLD.amount_cents, OLD.reason,
+                          OLD.rule_ids, OLD.description, OLD.created_us) THEN
+    RAISE EXCEPTION 'a review can only be marked reviewed, once';
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS review_queue_guard ON review_queue;
+CREATE TRIGGER review_queue_guard BEFORE UPDATE OR DELETE ON review_queue
+  FOR EACH ROW EXECUTE FUNCTION review_queue_guard();
 """
 
 DEFAULT_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'logs', 'casework.db'))
@@ -127,6 +155,28 @@ class CaseworkStore:
         if added:
             self._write("UPDATE case_queue SET status = 'decided', updated_us = ? WHERE case_id = ?", (now, case_id))
         return added
+
+    def add_review(self, customer_id, transaction_id, amount_cents, reason, rule_ids, description):
+        """a request a person has to look at (RT-47). returns its id. the ids come straight off the form, they're
+        whatever the sender typed, nobody checked them."""
+        review_id = 'R-' + uuid.uuid4().hex
+        self._write('INSERT INTO review_queue(review_id, customer_id, transaction_id, amount_cents, reason, rule_ids, '
+                    "description, status, created_us) VALUES (?,?,?,?,?,?,?, 'pending', ?) ON CONFLICT DO NOTHING",
+                    (review_id, customer_id, transaction_id, amount_cents, reason, json.dumps(sorted(rule_ids)),
+                     description, _now_us()))
+        return review_id
+
+    def mark_reviewed(self, review_id, note=''):
+        """True if a pending review was marked, False if there's no such review or it was already marked."""
+        return self._write("UPDATE review_queue SET status = 'reviewed', reviewed_us = ?, review_note = ? "
+                           "WHERE review_id = ? AND status = 'pending'", (_now_us(), note, review_id)) == 1
+
+    def reviews(self, status=None):
+        sql = 'SELECT * FROM review_queue' + (' WHERE status = ?' if status else '') + ' ORDER BY created_us'
+        rows = self._rows(sql, (status,) if status else ())
+        for r in rows:
+            r['rule_ids'] = json.loads(r['rule_ids'])
+        return rows
 
     # -- reads, for tests and later for the admin side
     def queue(self, case_id=None):

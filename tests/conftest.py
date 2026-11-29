@@ -17,7 +17,17 @@ def isolated_paths(tmp_path, monkeypatch):
     # These tests use the local seed data (C-1..C-4). tests/test_control_db_source.py covers Blake's
     # database. Only this app reads TRUSTISSUES_RECORDS_SOURCE, so Blake's tests are not affected.
     monkeypatch.setenv('TRUSTISSUES_RECORDS_SOURCE', 'local')
+    # admin 403s now count toward a per-IP lockout (RT-44). keep those counters per test, out of logs/
+    monkeypatch.setenv('TRUSTISSUES_CASEWORK_DB', str(tmp_path / 'casework.db'))
+    # same for the control store: admin calls that reach the gate write audit rows, and they belong in tmp too
+    monkeypatch.setenv('TRUSTISSUES_CONTROL_DB', str(tmp_path / 'controls.db'))
+    from app import ratelimit
+    from app.controls import gate
+    ratelimit._reset_for_tests()
+    gate._reset_for_tests()
     yield tmp_path
+    ratelimit._reset_for_tests()
+    gate._reset_for_tests()
 
 
 @pytest.fixture

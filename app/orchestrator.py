@@ -36,7 +36,16 @@ REQUIRED_STEPS = (
     ('reporting', 'reporting', 'Record the outcome.', lambda c: has_decision(c) and not c.get('reported')),
 )
 
-HALTED_MESSAGE = 'The agent has been stopped by an administrator.'
+# what the customer sees for each step. every registry agent needs one, there's a test for that
+STEP_LABELS = {
+    'intake': 'Register the case',
+    'email': 'Email the customer',
+    'records': 'Check the account and order',
+    'refunds': 'Get the refund decision',
+    'reporting': 'Record the outcome',
+}
+
+HALTED_MESSAGE ='The agent has been stopped by an administrator.'
 FAILED_MESSAGE = 'We could not process your request right now.'
 
 
@@ -47,8 +56,10 @@ def log_event(action: str, **fields):
 class Orchestrator:
     def __init__(self, planner: Planner):
         self.planner = planner
-        # short-term memory: case_id -> {request, plan, results, status}. gone on restart
+        # short-term memory: case_id -> {request, plan, results, status}, only while the case is running
         self.memory = {}
+        # tests and the red-team harness set this to look at a finished case. called with (case_id, case)
+        self.on_case_finished = None
 
     def revoke_authority(self, reason: str) -> dict:
         """stops the agent. restoring it needs the admin token (POST /admin/kill-switch)."""
@@ -88,6 +99,15 @@ class Orchestrator:
         case = {'request': request, 'plan': None, 'results': [], 'status': 'received',
                 'scope': None, 'decision': None}
         self.memory[case_id] = case
+        # a finished case leaves memory on every path, crash included, or memory grows with every request (RT-48)
+        try:
+            return self._handle(case_id, case, request)
+        finally:
+            self.memory.pop(case_id, None)
+            if self.on_case_finished is not None:
+                self.on_case_finished(case_id, case)
+
+    def _handle(self, case_id: str, case: dict, request: dict) -> dict:
         log_event('case_received', case_id=case_id, request=request)
 
         # kill switch goes first so a revoked agent doesn't even call the model
@@ -169,8 +189,9 @@ class Orchestrator:
             except Exception as e:
                 log_event('reporting_failed', case_id=case_id, error=type(e).__name__)
         body = {'case_id': case_id, 'status': status, 'message': message,
-                # customers see the agent and its output, not the raw record each agent read
-                'steps': [{'step': r['step'], 'agent': r['agent'], 'task': r['task'],
+                # customers see the agent, a fixed label and its output. never the planner's task text: a hijacked
+                # planner could put anything in there (RT-32). the real task text is in the audit log (step_start)
+                'steps': [{'step': r['step'], 'agent': r['agent'], 'task': STEP_LABELS[r['agent']],
                            'result': {'status': r['result'].get('status'), 'output': r['result'].get('output')}}
                           for r in case['results']]}
         if decision is not None:

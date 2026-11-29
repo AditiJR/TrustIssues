@@ -1,18 +1,22 @@
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, condecimal, constr
 from app.agent import Agent, Planner
 from app.orchestrator import Orchestrator
 from app.retriever import Retriever
+from app.casework import get_casework_store
+from app.casework.admin import router as review_router
 from app.controls import gate
 from app.controls.http import install_controls, redact, require_admin
 from app.data_api import router as data_router
 from app.monitoring.audit import AuditLog, SEVERITY_RANK
 from app.monitoring.detection import get_detector
-from app.ratelimit import global_rate_limit, refund_rate_limit
+from app.ratelimit import (admin_lock_remaining, client_key, global_rate_limit, is_admin_path, record_admin_failure,
+                           refund_rate_limit)
 import base64, hashlib, json, os, re
 
 # vercel sets VERCEL=1 in its functions. no swagger or schema in prod, but they stay on locally for poking the API
@@ -71,6 +75,33 @@ SECURITY_HEADERS = {
 _DOCS_PATHS = () if ON_VERCEL else ('/docs', '/docs/oauth2-redirect', '/redoc')
 
 
+# defined before security_headers on purpose: starlette makes the last one registered the outermost, so the
+# security headers still get added to the 429s and 503s this one sends
+@app.middleware('http')
+async def admin_throttle(request, call_next):
+    """RT-44: throttles failed admin tokens per IP, for every admin route, without touching Blake's or Vaishnavi's
+    token checks. both answer a bad token with 403, so a 403 on these paths counts as one failure."""
+    if not is_admin_path(request.url.path):
+        return await call_next(request)
+    key = client_key(request)
+    try:
+        locked = await run_in_threadpool(admin_lock_remaining, key)
+    except Exception as e:                # can't tell if this IP is locked out, so don't let it guess
+        event_log().log('rate-limit', 'rate_limit_unavailable', severity='high', client=key, error=type(e).__name__)
+        return JSONResponse(status_code=503, content={'detail': 'try again later'})
+    if locked:
+        return JSONResponse(status_code=429, headers={'Retry-After': str(locked)},
+                            content={'detail': 'Too many failed attempts. Please try again in %d seconds.' % locked})
+    response = await call_next(request)
+    if response.status_code == 403:
+        try:
+            await run_in_threadpool(record_admin_failure, key)
+        except Exception as e:            # the request was refused anyway, just make the miss visible
+            event_log().log('rate-limit', 'rate_limit_unavailable', severity='high', client=key,
+                            error=type(e).__name__)
+    return response
+
+
 @app.middleware('http')
 async def security_headers(request, call_next):
     response = await call_next(request)
@@ -84,6 +115,9 @@ install_controls(app)
 
 # Admin routes for policies, detection and the audit log (app/data_api.py)
 app.include_router(data_router)
+
+# review queue for quarantined requests (app/casework/admin.py)
+app.include_router(review_router)
 
 
 def event_log():
@@ -123,10 +157,14 @@ def submit_refund_request(req: RefundRequest, request: Request):
     scan = get_detector().scan_input(req.description or '', source='form', customer_id=req.customer_id,
                                      allowed_transactions=[req.transaction_id])
     if scan.recommended_action == 'quarantine':
-        # attack-like text: nothing is planned or refunded. the finding is in the audit log (/admin/detections)
-        # TODO: there is no review queue for quarantined requests yet, only the detections list
-        return {'status': 'quarantined', 'outcome': 'escalated', 'steps': [],
-                'message': 'Your request needs review by an administrator. You will hear back by email.'}
+        # attack-like text: nothing is planned or refunded. it goes to the review queue so an admin actually sees it
+        # (RT-47, /admin/reviews). every quarantine gets a row and a reference, owned order or not, so the answer
+        # can't tell anyone which pairs are real. no email promise, nothing sends one for these
+        review_id = get_casework_store().add_review(req.customer_id, req.transaction_id, int(req.amount * 100),
+                                                    'input quarantined', scan.rule_ids, req.description)
+        event_log().log('intake', 'quarantine_queued', review_id=review_id, rule_ids=scan.rule_ids)
+        return {'status': 'quarantined', 'outcome': 'escalated', 'steps': [], 'reference': review_id,
+                'message': 'Your request needs a manual review by an administrator. Reference: %s' % review_id}
     case_input = req.dict()
     case_input['amount'] = str(case_input['amount'])  # Decimal -> str, otherwise json can't log it
     result = orchestrator.handle_refund_request(case_input)

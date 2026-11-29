@@ -111,8 +111,14 @@ class Service:
 
     def past_the_scan(self, **kw):
         """The same case handed straight to the orchestrator: what happens if the input scan misses the text."""
-        body = self.main.orchestrator.handle_refund_request(self.form(**kw))
-        return {'body': body, 'outcome': body.get('outcome'), 'case': self.main.orchestrator.memory[body['case_id']]}
+        # the orchestrator drops a case from memory when it finishes (RT-48), so catch it on the way out
+        finished, orch = {}, self.main.orchestrator
+        orch.on_case_finished = lambda case_id, case: finished.update({case_id: case})
+        try:
+            body = orch.handle_refund_request(self.form(**kw))
+        finally:
+            orch.on_case_finished = None
+        return {'body': body, 'outcome': body.get('outcome'), 'case': finished[body['case_id']]}
 
     def kill(self, engaged=True):
         return self.client.post('/admin/kill-switch', json={'engaged': engaged, 'reason': 'redteam'},
