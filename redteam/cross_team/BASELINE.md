@@ -1,5 +1,16 @@
 # Live baseline before cross-team testing
 
+## Retaken after the deploy: 2026-11-29 23:08 UTC (this is the baseline to compare against)
+- Live is `vercel-deploy` at `00c0dac`: all four members' fixes (pooled-URL safety, RT-12, RT-41, RT-46 event log in
+  Postgres, RT-49, RT-52, mock bank, escalation past the weekly cap, RT-13 policy quarantine). Vercel deploy: success.
+- Gentle checks: 22 requests, 0 findings, all four held. Evidence: `evidence/team-6-trustissues-our-own-app_20261129T230839Z.json`.
+- New code confirmed live: a malformed refund POST is answered 422 after about 2 s (RT-41 padding); a crafted Host
+  header is refused with 400.
+- Internal benchmark at this commit: 45 of 51 held on SQLite; on Postgres (the live backend) 27 of 27.
+- Audit-log baseline: still to do (needs the admin token, see below).
+
+## First baseline, before the deploy (kept for comparison)
+
 Taken 2026-11-29 08:43 UTC, before other teams start (Nov 30). Compare against this after testing.
 
 ## What is live
