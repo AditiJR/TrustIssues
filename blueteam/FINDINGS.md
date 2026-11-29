@@ -16,6 +16,9 @@ retests it. Check IDs refer to `blueteam/run_retest.py`; HTTP tests are in
 - `retest_after_20261129T104712_268515Z.json` and `pg_store_tests_20261129T104712Z.txt`: both rerun
   on commit `4cd9787`, after the RT-12 and RT-49 changes and on top of the RT-41 and RT-52 fixes.
   26 checks; BT-HOLD01 and BT-RET01 are new.
+- `retest_after_20261129T223241_851550Z.json` and `pg_store_tests_20261129T223241Z.txt`: both rerun on commit
+  `745d227`, after the mock bank was wired in (B14) and requests past the weekly cap were changed
+  to escalate (B15). 27 checks; BT-BANK02 is new.
 
 ## 1. Red-team tests
 
