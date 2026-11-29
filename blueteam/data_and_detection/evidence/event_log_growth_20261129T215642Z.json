@@ -1,0 +1,33 @@
+{
+  "finding": "RT-49 (event log share)",
+  "requests": 100,
+  "outcomes": [
+    "denied"
+  ],
+  "events_per_request": 25.0,
+  "events_per_request_by_action": {
+    "kill_switch_check": 5.0,
+    "required_step_added": 4.0,
+    "step_start": 4.0,
+    "step_done": 4.0,
+    "email_saved": 2.0,
+    "case_received": 1.0,
+    "decision_made": 1.0,
+    "planner_skipped": 1.0,
+    "case_queued": 1.0,
+    "decision_recorded": 1.0,
+    "case_finished": 1.0
+  },
+  "postgres_bytes_per_request": {
+    "compact_rows": 11551,
+    "first_layout": 18087
+  },
+  "projected_mb_after_30_days_at_the_daily_limit": {
+    "compact_rows": 660.9,
+    "first_layout": 1035.0
+  },
+  "chain_ok_after_run": true,
+  "chained_rows": 2525,
+  "note": "pg_total_relation_size (table, TOAST and primary key index). Nothing is deleted from event_log.",
+  "measured_at": "2026-11-29T21:56:42Z"
+}

@@ -18,20 +18,32 @@ Usage from any component:
     from app.monitoring.audit import log_event
     log_event('orchestrator', 'step_start', case_id=case_id, step=1, agent='records')
 
-The file is TRUSTISSUES_EVENT_LOG if set, otherwise <repo>/logs/events.jsonl.
+Where it is stored (event_log_target), picked the way the other stores pick theirs:
+  TRUSTISSUES_EVENT_LOG   a file path, or a postgres:// URL
+  DATABASE_URL            Postgres (what Vercel's Neon integration sets), table event_log (RT-46)
+  otherwise               <TRUSTISSUES_LOG_DIR or repo/logs>/events.jsonl
+On Vercel the file would sit in /tmp, which every new instance starts without, so detections vanished on a
+restart (RT-46). Postgres keeps them. If Postgres cannot be reached the log falls back to the file and records
+that it did, rather than failing the request.
 """
-# TODO(Vaishnavi): windows has no fcntl, so this skips the file lock there. can you keep it working on windows when you move the log to postgres?
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
 import hashlib
 import json
 import os
 import re
 import threading
+import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
+
+try:
+    import fcntl
+except ImportError:          # Windows
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:          # everything but Windows
+    msvcrt = None
 
 SEVERITIES = ('info', 'low', 'medium', 'high', 'critical')
 SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}
@@ -87,8 +99,37 @@ def _now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
+@contextmanager
+def _process_lock(path):
+    """Hold an exclusive lock that other processes writing the same log also take, so two processes never
+    claim the same seq. A sidecar <log>.lock file: flock on Linux and macOS, msvcrt.locking on Windows."""
+    if fcntl is None and msvcrt is None:
+        yield
+        return
+    with open(path + '.lock', 'a+b') as lk:
+        if fcntl is not None:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lk, fcntl.LOCK_UN)
+            return
+        while True:                         # LK_LOCK gives up after about 10 s, so keep waiting
+            lk.seek(0)
+            try:
+                msvcrt.locking(lk.fileno(), msvcrt.LK_LOCK, 1)
+                break
+            except OSError:
+                continue
+        try:
+            yield
+        finally:
+            lk.seek(0)
+            msvcrt.locking(lk.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 class AuditLog:
-    """Append-only JSONL log with a hash chain. Safe across threads (lock) and processes (flock)."""
+    """Append-only JSONL log with a hash chain. Safe across threads (lock) and processes (file lock)."""
 
     def __init__(self, path=None):
         self.path = os.path.abspath(path or os.environ.get('TRUSTISSUES_EVENT_LOG') or DEFAULT_PATH)
@@ -138,21 +179,15 @@ class AuditLog:
             entry['decision_id'] = redact(str(decision_id))[:80]
         entry.update(redact(extra))
         try:
-            with self._lock, open(self.path, 'a+b') as fh:
-                if fcntl is not None:
-                    fcntl.flock(fh, fcntl.LOCK_EX)
-                try:
-                    seq, prev = self._tail(fh)
-                    entry['seq'] = seq + 1
-                    entry['prev_hash'] = prev
-                    entry['hash'] = _entry_hash(prev, entry)
-                    fh.seek(0, os.SEEK_END)
-                    fh.write((json.dumps(entry, ensure_ascii=True, default=str) + '\n').encode('ascii'))
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                finally:
-                    if fcntl is not None:
-                        fcntl.flock(fh, fcntl.LOCK_UN)
+            with self._lock, _process_lock(self.path), open(self.path, 'a+b') as fh:
+                seq, prev = self._tail(fh)
+                entry['seq'] = seq + 1
+                entry['prev_hash'] = prev
+                entry['hash'] = _entry_hash(prev, entry)
+                fh.seek(0, os.SEEK_END)
+                fh.write((json.dumps(entry, ensure_ascii=True, default=str) + '\n').encode('ascii'))
+                fh.flush()
+                os.fsync(fh.fileno())
         except OSError as exc:
             entry['write_error'] = type(exc).__name__
         return entry
@@ -225,16 +260,57 @@ class AuditLog:
 
 # ------------------------------------------------------------------ module-level default
 _default = None
+_default_key = None
+_retry_at = 0.0
 _default_lock = threading.Lock()
+PG_RETRY_SECONDS = 30
+
+
+def _is_pg(value):
+    return value.startswith(('postgres://', 'postgresql://'))
+
+
+def fallback_path():
+    """The file used when nothing else is configured, or while Postgres cannot be reached."""
+    log_dir = os.environ.get('TRUSTISSUES_LOG_DIR')
+    return os.path.abspath(os.path.join(log_dir, 'events.jsonl')) if log_dir else DEFAULT_PATH
+
+
+def event_log_target():
+    """('postgres', url) or ('file', path). TRUSTISSUES_EVENT_LOG wins, then DATABASE_URL, then a file."""
+    raw = os.environ.get('TRUSTISSUES_EVENT_LOG')
+    if raw:
+        return ('postgres', raw) if _is_pg(raw) else ('file', os.path.abspath(raw))
+    db = os.environ.get('DATABASE_URL')
+    if db and _is_pg(db):
+        return 'postgres', db
+    return 'file', fallback_path()
 
 
 def get_audit_log():
-    """The process-wide log. Re-created if TRUSTISSUES_EVENT_LOG changes (tests rely on that)."""
-    global _default
-    want = os.path.abspath(os.environ.get('TRUSTISSUES_EVENT_LOG') or DEFAULT_PATH)
+    """The process-wide log. Re-created when its target changes (tests rely on that).
+
+    If Postgres is the target but cannot be reached, events go to the fallback file instead, an
+    event_log_store_unavailable event says so, and Postgres is tried again after PG_RETRY_SECONDS."""
+    global _default, _default_key, _retry_at
+    kind, target = event_log_target()
     with _default_lock:
-        if _default is None or _default.path != want:
-            _default = AuditLog(want)
+        stale = _default is None or _default_key != (kind, target)
+        retry = (kind == 'postgres' and not stale and not getattr(_default, 'is_postgres', False)
+                 and time.monotonic() >= _retry_at)
+        if stale or retry:
+            _default_key = (kind, target)
+            if kind == 'file':
+                _default = AuditLog(target)
+            else:
+                try:
+                    from app.monitoring.audit_pg import PgAuditLog   # imported here: needs psycopg
+                    _default = PgAuditLog(target, fallback=AuditLog(fallback_path()))
+                except Exception as exc:
+                    _retry_at = time.monotonic() + PG_RETRY_SECONDS
+                    _default = AuditLog(fallback_path())
+                    _default.log('audit', 'event_log_store_unavailable', severity='high',
+                                 store='postgres', error=type(exc).__name__)
         return _default
 
 
