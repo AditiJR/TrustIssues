@@ -141,3 +141,14 @@ def test_the_real_wait_holds_the_answer_back(env, monkeypatch):
     refund(client, 'C-2', 'T-1001')
     # windows timers can wake an asyncio sleep up to about 15 ms early, so allow a little under the floor
     assert 0.28 <= time.monotonic() - started < 1.5
+
+
+# ---------------------------------------------------------------- RT-52: a crafted Host header can't skip the padding
+@pytest.mark.parametrize('host', ['testserver/x?a=', 'evil.example/docs?'])
+def test_crafted_host_header_still_gets_padding_and_csp(env, host):
+    client, _, waits, _ = env
+    r = client.post('/api/refund-requests', headers={'host': host},
+                    json={'customer_id': 'C-2', 'transaction_id': 'T-1001', 'amount': '20.00', 'reason': 'damaged'})
+    assert r.json()['outcome'] == 'denied'
+    assert len(waits) == 1                                           # still padded
+    assert "default-src 'none'" in r.headers['content-security-policy']   # /docs in the Host doesn't drop the CSP

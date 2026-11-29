@@ -40,10 +40,17 @@ class HttpControls(unittest.TestCase):
         from tests.fakes import FixedPlanner
         self.saved_planner = main.orchestrator.planner
         main.orchestrator.planner = FixedPlanner()
+        # the refund route waits 1.5 to 2 s before answering (RT-41); tests/test_timing.py covers the wait itself
+        self.saved_pause = main._pause
+
+        async def no_wait(seconds):
+            return None
+        main._pause = no_wait
         self.client = TestClient(main.app)
 
     def tearDown(self):
         self.gate._reset_for_tests()
+        self.main._pause = self.saved_pause
         self.main.LOG_DIR = self.saved_log_dir
         self.main.orchestrator.planner = self.saved_planner
         for k, v in self.saved.items():
@@ -103,6 +110,14 @@ class HttpControls(unittest.TestCase):
                                    ('post', '/admin/escalations/E-x/decision', {'approve': True})):
             r = getattr(self.client, method)(path, **({'json': body} if body else {}))
             self.assertEqual(r.status_code, 403, path)
+
+    def test_a_refused_admin_attempt_is_audited_with_the_route_it_reached(self):
+        """RT-52: on Starlette 0.27 a Host header like 'x/y?a=' changes request.url.path while the request still
+        lands on the admin route. The audit row must name the route that was reached."""
+        r = self.client.get('/admin/audit', headers={'X-Admin-Token': 'wrong-token-wrong-token', 'host': 'testserver/x?a='})
+        self.assertEqual(r.status_code, 403)
+        rows = self.client.get('/admin/audit', headers=ADMIN).json()['entries']
+        self.assertEqual([e['purpose'] for e in rows if e['kind'] == 'admin_auth_denied'], ['GET /admin/audit'])
 
     def test_no_admin_when_token_is_not_configured(self):
         os.environ.pop('TRUSTISSUES_ADMIN_TOKEN')

@@ -112,6 +112,13 @@ def is_revoked():
     return _controls()['lc'].is_revoked()
 
 
+def hold_authority():
+    """`with gate.hold_authority() as live:` Write only if live is True. The kill switch cannot take effect
+    until the block ends, so a write made inside it never lands after a stop (RT-12). Keep the block short:
+    refund decisions wait for it."""
+    return _controls()['lc'].hold_authority()
+
+
 class AdminConsole:
     """Admin-only actions. Obtained from admin(token); there is no other way to build a working one."""
 

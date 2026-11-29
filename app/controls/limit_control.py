@@ -3,6 +3,7 @@
 Every call to decide() ends in exactly one audited outcome: approved, escalated or denied.
 Nothing here reads a limit from a request, a prompt, a policy document or the environment.
 """
+import contextlib
 import re
 import uuid
 from datetime import datetime, timezone
@@ -107,6 +108,27 @@ class LimitControl:
             except DB_ERRORS:
                 return True
             return row is None or row[0] != 0
+
+    @contextlib.contextmanager
+    def hold_authority(self):
+        """For a write outside this store that must not land after a stop (queue entries, mail, records).
+
+        Yields True if authority is not revoked, and keeps the store lock and the write transaction until the
+        block ends. The kill switch needs both, in this process or any other, so it cannot take effect between
+        the check and whatever the block writes. Yields False if revoked or if the store cannot be read: the
+        caller must then write nothing. Do not call it from inside one of this store's transactions."""
+        st = self._store
+        with st.lock:
+            try:
+                st.begin()
+                row = st.one('SELECT revoked FROM authority_state WHERE id = 1')
+                live = not (self._stopped or row is None or row[0] != 0)
+            except DB_ERRORS:
+                live = False                            # fail closed
+            try:
+                yield live
+            finally:
+                st.rollback()                           # nothing was written here; this releases the lock
 
     def weekly_total_cents(self, now_us=None):
         with self._store.lock:

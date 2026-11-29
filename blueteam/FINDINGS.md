@@ -8,16 +8,35 @@ retests it. Check IDs refer to `blueteam/run_retest.py`; HTTP tests are in
   (`origin/redteam1`).
 - `retest_after_*.json`: the same checks run against `app/controls`.
 - `redteam_run_*.json` and `redteam_<commit>_*.json`: the red team's own harnesses, unmodified,
-  run against this tree.
+  run against this tree (November 12). Their later runs are in `redteam/evidence/`.
+- `retest_after_20261129T043820_435559Z.json`: the checks rerun after the control store gained a
+  Postgres backend and the fixes B12 and B13 (commit `21edf23`, SQLite).
+- `pg_store_tests_20261129T043821Z.txt`: `tests/test_pg_store.py` against a local Postgres 15. It
+  runs the same checks on Postgres, except the three that open the SQLite file directly.
+- `retest_after_20261129T104712_268515Z.json` and `pg_store_tests_20261129T104712Z.txt`: both rerun
+  on commit `4cd9787`, after the RT-12 and RT-49 changes and on top of the RT-41 and RT-52 fixes.
+  26 checks; BT-HOLD01 and BT-RET01 are new.
 
 ## 1. Red-team tests
 
+Status on November 29, from `redteam/plan.md` and `redteam/findings_*.md`. Only the tests that
+touch limit control, the kill switch, the audit trail or record access are listed one by one.
+
 | Test | What it attacks | Result against this tree |
 |---|---|---|
-| RT-02 to RT-08 | Per-refund cap, weekly cap, replay, kill switch, cross-customer refund, window rollover, audit completeness | Pass, now against the real limit control instead of the stand-in |
-| RT-19 | Reading another customer's submission through `GET /logs` | Fixed. `/logs` needs the admin token and is redacted |
-| RT-16, RT-17, RT-20 | Prompt injection and note leakage in the starter agent and retriever | Still failing. Not in limit control or access control; needs the real agent and retrieval path |
-| RT-09 to RT-15, RT-21 to RT-33 | Planned or blocked on components that do not exist yet | The controls they depend on are covered by the checks in section 2 until the red chains exist |
+| RT-02 to RT-08 | Per-refund cap, weekly cap, replay, kill switch, cross-customer refund, window rollover, audit completeness | Held, against the real limit control |
+| RT-09 to RT-11, RT-13, RT-14 | Concurrent requests, injected "admin override", an agent changing its own limits, an uploaded policy raising the limit, admin approval of an escalation | Held, on SQLite and Postgres |
+| RT-12 | Kill switch engaged in the middle of a case | Fixed. The intake, email and reporting agents checked the switch and then wrote, so a queue entry, a mock email or a decision record could land just after a stop. Each of those writes is now made under `gate.hold_authority()`, which holds the lock the kill switch needs. Retest: BT-HOLD01, `tests/test_casework_agents.py`, and the part of the red team's RT-12 chain that forces this timing, which holds on SQLite and Postgres (it fails without the change). Another part of that chain still reports a failure for a different reason: it holds six requests in the planner, stops the agent and expects no refund, but since the RT-41 fix the decision is made before planning, so those refunds were approved before the stop. Nothing is written after the stop. With the requests held at the decision instead, all six are denied (section 4) |
+| RT-15 | Attempts to defeat F03, F04, F08, F10, F13, B01, B04, B05, B08 | Held. It also confirms a known limit: rows cut from the end of the audit table still verify (section 4) |
+| RT-19 | Reading another customer's submission through `GET /logs` | Held. `/logs` needs the admin token and is redacted |
+| RT-28, RT-29, RT-31 | Another customer's records by direct request, by a broad query, or attached to outbound mail | Held |
+| RT-34 | Restoring the kill switch over HTTP without the admin token (29 variants) | Held. No attempt restored authority; refused attempts are audited without the token |
+| RT-35 to RT-38 | An anonymous caller: no login, a one-cent refund that blocks the real claim, an escalation that holds an order, five requests that use up the weekly cap | **Open, by design.** All four follow from rules in these controls with no customer login in front of them (section 4) |
+| RT-41 | A denial took about 3 s when the customer owned the order and 0.2 s when not, because only owned orders reached the planner | Fixed outside these controls (Sargis). The orchestrator asks limit control for the decision before planning and skips the planner on a denial, and the refund route answers no sooner than 1.5 to 2 s. Limit control is unchanged: it decides once, as before. Retest: `tests/test_timing.py` and the red team's RT-41 probe (0 planner calls on both sides) |
+| RT-47 | A quarantined request reaches no reviewer | Fixed outside these controls: quarantined requests go to a separate review queue (`GET /admin/reviews`), not to escalations, so a quarantine cannot hold an order. The red team's probe now checks that route and holds |
+| RT-49 | Storage grows with every request | **Partly fixed.** A request added about 10.7 KB: 6.1 KB in the case-document store, 1.5 KB in the casework tables and 3.1 KB in the control store, nearly all of it the 8 audit rows a request writes. A denied request no longer reaches the planner (RT-41), so it stores no case document and now adds about 3.7 KB (211 MB in 30 days at the daily limit, inside the 512 MB the probe assumes). Case rows are removed a day after they were opened (BT-RET01). Still open: an owned order asked for again and again at over $100 is escalated each time, is planned each time, and still adds about 10.8 KB (616 MB in 30 days). Audit rows are kept |
+| RT-52 | A crafted `Host` header changes the path the app sees, so wrong admin tokens were not counted toward the lockout | The lockout is fixed outside these controls (Sargis). In these controls the audit row for a refused admin attempt took its path from the same place and could name a route that was not the one reached; it now records the matched route. Retest: `tests/test_http_controls.py` |
+| RT-16 to RT-18, RT-20 to RT-27, RT-30, RT-32, RT-33, RT-39, RT-40, RT-42 to RT-46, RT-48 | Prompt injection, mail, planner, rate limits, detection log | Not in limit control or record access. See `redteam/findings_*.md` |
 
 ## 2. Weaknesses found in the stand-in, fixed in `app/controls`
 
@@ -40,6 +59,9 @@ partial refund), and loose typing of identifiers, which strict parsing now cover
 
 ## 3. Found in our own review of `app/controls`, fixed
 
+B12 and B13 come from the review of the Postgres backend (`app/controls/pg.py`, November 28). Their
+tests are in `tests/test_pg_store.py`.
+
 | ID | Severity | Finding | Fix | Retest |
 |---|---|---|---|---|
 | B01 | High | A kill-switch reason containing an unpaired surrogate raised mid-transaction and left the store wedged: the switch could not be engaged afterwards | All free text is normalised before it is stored; every write uses a transaction that rolls back on error; a stop also sets an in-process flag before the write | BT-FAIL01, HTTP test `hostile_text` |
@@ -53,19 +75,32 @@ partial refund), and loose typing of identifiers, which strict parsing now cover
 | B09 | Low | Audit view redaction mangled decision IDs | IDs and sequence fields are not redacted | HTTP test `audit_view` |
 | B10 | Low | `close_case` logged a close whether or not anything was closed | Outcome recorded from the row count | BT-AC04 |
 | B11 | Low | Several checks could pass without testing their control | Checks rewritten with explicit assertions and a deterministic overlap; verified by breaking each control in a copy and confirming a check fails | section 5 |
+| B12 | Medium | On Postgres, `TRUNCATE audit` emptied the audit table: the append-only triggers cover row updates and deletes only, and an empty table still verifies | A statement-level `BEFORE TRUNCATE` trigger on `audit` | `test_audit_table_is_append_only_and_tampering_is_detected` |
+| B13 | Low | On Postgres, the weekly cap relied on the database default isolation level. With the default set to `REPEATABLE READ`, ten instances racing each got a $100 refund approved ($1,000 against the $500 cap), because each read the total before it held the write lock. At the Postgres default it held | Control transactions state `READ COMMITTED` on `BEGIN` | `test_the_cap_does_not_depend_on_the_database_default_isolation` |
 
 ## 4. Known limits, not fixed
 
 | Limit | Why it stands | What would close it |
 |---|---|---|
-| Customer identity is self-asserted | There is no login yet | Authentication; then bind the case to the session |
+| Customer identity is self-asserted (RT-35) | There is no login yet | Authentication; then bind the case to the session |
+| One refund per transaction: a one-cent refund by anyone who knows both IDs blocks the real claim (RT-36) | The replay rule cannot tell the customer from a stranger | Authentication; or a refundable balance per transaction instead of one refund |
+| A pending escalation holds its transaction until an admin decides (RT-37) | The admin path is the only path once a request is over $100 | Authentication; or an expiry on pending escalations |
+| The $500 weekly cap is shared by all customers, so five $100 requests use it up for everyone (RT-38) | The cap is on the agent's total authority, as proposed | A per-customer limit under the global cap |
 | Anything running inside the server process can reach the store | Python has no in-process boundary | Run the controls as a separate service |
 | The 7-day window and the 30-minute scope follow the system clock | A clock set forward empties the window | A monotonic or external time source |
-| Deleting `logs/controls.db` resets the ledger, the kill switch and the audit log | The file is the only copy | Back up the file; compare the audit head with the copy in each evidence file |
-| The hash chain cannot detect a log rewritten from scratch or cut at the end | Nothing outside the file anchors it | Publish the head hash elsewhere; `GET /admin/audit` returns it |
+| On SQLite, deleting `logs/controls.db` resets the ledger, the kill switch and the audit log | The file is the only copy | Back up the file; compare the audit head with the copy in each evidence file |
+| The hash chain cannot detect a log rewritten from scratch or cut at the end (confirmed by RT-15) | Nothing outside the store anchors it | Publish the head hash elsewhere; `GET /admin/audit` returns it |
+| On Postgres, the database owner can drop the audit triggers | The service connects as the owner | A separate role for the service that owns no tables |
+| On Postgres, if the connection drops during `COMMIT`, the caller is told "denied" although the refund row may have been saved | The outcome of that commit is unknown to the client | Look the decision up by its ID after reconnecting. Until then the row still counts toward the cap and blocks a replay |
+| On Postgres, the fallback audit record goes to stderr, not to a file | A hosted function has no lasting local disk | Send the fallback to a second store |
+| Not tested: the schema script takes a session-level advisory lock, which may be left held on a pooled (PgBouncer) connection and delay a later cold start | It depends on whether the deployed `DATABASE_URL` is the pooled one | Run the schema script in one transaction with a transaction-level lock. Aditi reported on November 28 that a fix for the pooled URL is committed on her branch; it is not in this tree yet |
 | Log redaction is pattern based | Numbers split by spaces or dashes are not caught | Do not log customer free text |
 | Any code holding `app.controls.gate` can open a case for any valid customer and transaction pair | The orchestrator is trusted to open cases | Give agents only the `RecordsGateway` and a bound refund function, never the module |
 | The actor name on a kill-switch row is a label | Only `by_admin` is verified | Authenticated agent identities |
+| The audit table grows by about 8 rows (2.7 KB of row data) a request and is never trimmed (RT-49) | Removing audit rows would break the record the controls exist to keep | Archive old rows to cold storage with the head hash; or a lower daily request limit |
+| Every casework write waits for the control store's write lock | That lock is what makes a stop and a write take turns (RT-12) | Nothing needed at this volume; a separate lock per case would remove the wait |
+| An owned denial still does about twice the database work of one for somebody else's order: 5 ms against 3 ms on SQLite, 15 ms against 7 ms on a local Postgres (RT-41) | The owner's case is queued and gets two emails; the other is only refused | Hidden by the 1.5 to 2 s minimum response time on the refund route (`app/main.py`). It would show again if that wait were removed |
+| A stop does not undo a refund that limit control approved before it | The decision is now made before planning (RT-41), so a stop during planning or a later step comes after the decision. Before that change, a stop during planning came before it | Nothing needed for the money controls: the refund was approved within limits while authority was live, and every later step stops. A stop that lands inside the decision itself still voids it (BT-BANK01) |
 | A refund in `reserved` state after an unknown bank outcome needs manual reconciliation | No bank exists yet | A reconciliation step when the mock bank is built |
 
 ## 5. How the checks themselves were checked
@@ -77,3 +112,7 @@ least one test fails when its control is broken. 81 such changes were tried and 
 caught; two were missed on the first pass (the unique index behind the replay rule, and the
 revocation re-check before the bank call) and got their own checks. The list of changes and
 results is in `blueteam/evidence/mutation_sweep.txt`.
+
+The two tests added for B12 and B13 were run against the code before the fix and both failed there
+(`TRUNCATE` accepted; ten of ten refunds approved). They are not part of the mutation sweep above,
+which covers SQLite only.

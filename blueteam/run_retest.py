@@ -911,6 +911,89 @@ def bank01(t):
     return ok, d
 
 
+@check('BT-HOLD01', 'A write made under hold_authority cannot land after the kill switch, from this process or another',
+       covers=['RT-12'], needs_blue=True, severity='Low')
+def hold01(t):
+    d = {}
+    revoked_in = lambda st: st.one('SELECT revoked FROM authority_state WHERE id = 1')[0]
+
+    def stop_during_block(holder, stopper, store):
+        """Ask `stopper` to stop while `holder` has a block open. The stop must wait for the block to end."""
+        th = threading.Thread(target=lambda: stopper.engage_kill_switch(actor='retest', reason='mid-write'))
+        with holder.hold_authority() as live:
+            th.start()
+            th.join(0.3)
+            waited = live and th.is_alive() and revoked_in(store) == 0
+        th.join(15)
+        return waited and not th.is_alive() and revoked_in(store) == 1
+
+    # one process
+    st, lc, _ = blue()
+    with lc.hold_authority() as live:
+        d['live_before_stop'] = live
+    d['same_process_stop_waits_for_the_block'] = stop_during_block(lc, lc, st)
+    with lc.hold_authority() as live:
+        d['live_after_stop'] = live
+    lc.restore_authority(admin_principal(), 'retest')
+    with lc.hold_authority() as live:
+        d['live_after_restore'] = live
+    # a writer that fails inside the block must not leave the store locked
+    try:
+        with lc.hold_authority():
+            raise RuntimeError('writer failed')
+    except RuntimeError:
+        pass
+    d['decision_after_failed_block'] = lc.decide('C-1', 'T-1004', '10.00')['outcome']
+    # a store that cannot be read gives no permission
+    st.begin = lambda: (_ for _ in ()).throw(sqlite3.OperationalError('database is locked'))
+    with lc.hold_authority() as live:
+        d['live_when_store_unreadable'] = live
+    # two processes on one store: the stop comes from the other one
+    path = os.path.join(tmpdir('hold'), 'c.db')
+    st1, lc1, _ = blue(path=path)
+    _, lc2, _ = blue(path=path)
+    d['other_process_stop_waits_for_the_block'] = stop_during_block(lc1, lc2, st1)
+    with lc1.hold_authority() as live:
+        d['live_after_other_process_stop'] = live
+    ok = (d['live_before_stop'] is True and d['same_process_stop_waits_for_the_block'] and d['live_after_stop'] is False
+          and d['live_after_restore'] is True and d['decision_after_failed_block'] == 'approved'
+          and d['live_when_store_unreadable'] is False and d['other_process_stop_waits_for_the_block']
+          and d['live_after_other_process_stop'] is False)
+    return ok, d
+
+
+@check('BT-RET01', 'Case rows are removed a day after they were opened; younger rows, live cases and audit rows are kept',
+       covers=['RT-49'], needs_blue=True, severity='Low')
+def ret01(t):
+    now = [T0]
+    st, lc, ac = blue(now=lambda: now[0])
+    rows = lambda: {r[0] for r in st.all('SELECT case_id FROM cases')}
+    last_reason = lambda: st.read_audit(kinds=['records_access'])[-1].get('reason')
+    first = [ac.open_case('C-1', 'T-1004')[0] for _ in range(5)]
+    ac.close_case(first[0])
+    d = {}
+    now[0] = T0 + timedelta(hours=23)
+    recent, _ = ac.open_case('C-1', 'T-1005')
+    d['rows_after_23h'] = len(rows())                                   # nothing is a day old yet
+    ac.records_for(first[0]).get_customer(); d['closed_case_reason_within_a_day'] = last_reason()
+    ac.records_for(first[1]).get_customer(); d['expired_case_reason_within_a_day'] = last_reason()
+    audit_rows = st.one('SELECT COUNT(*) FROM audit')[0]
+    now[0] = T0 + timedelta(hours=24, minutes=1)
+    live, _ = ac.open_case('C-1', 'T-1006')
+    d['rows_after_24h'] = sorted(rows()) == sorted([recent.case_id, live.case_id])
+    d['live_case_still_works'] = ac.records_for(live).get_customer().get('allowed')
+    ac.records_for(first[0]).get_customer(); d['removed_case_reason'] = last_reason()
+    d['audit_rows_never_removed'] = st.one('SELECT COUNT(*) FROM audit')[0] > audit_rows
+    opened = [e.get('case_id') for e in st.read_audit(kinds=['case_open'])]
+    d['removed_cases_still_in_audit'] = all(s.case_id in opened for s in first)
+    d['chain_ok'] = st.verify_audit_chain()
+    ok = (d['rows_after_23h'] == 6 and d['closed_case_reason_within_a_day'] == 'case closed'
+          and d['expired_case_reason_within_a_day'] == 'case scope expired' and d['rows_after_24h']
+          and d['live_case_still_works'] is True and d['removed_case_reason'] == 'invalid case scope'
+          and d['audit_rows_never_removed'] and d['removed_cases_still_in_audit'] and d['chain_ok'])
+    return ok, d
+
+
 def tree_state():
     """What exactly was tested: a hash of app/controls/*.py and the git commit (with a dirty flag)."""
     h = hashlib.sha256()

@@ -24,7 +24,9 @@ _AUDIT_STRUCTURAL = ('seq', 'at_us', 'kind', 'decision_id', 'escalation_id', 'ca
 
 
 def admin_console(request: Request, x_admin_token: Optional[str] = Header(None)):
-    console = gate.admin(x_admin_token, purpose='%s %s' % (request.method, request.url.path))
+    # scope['path'] is the route that was matched. request.url.path is rebuilt from the Host header on Starlette
+    # 0.27, so a crafted Host could put a different path in the audit row (RT-52)
+    console = gate.admin(x_admin_token, purpose='%s %s' % (request.method, request.scope['path']))
     if console is None:
         raise HTTPException(status_code=403, detail='admin role required')
     return console
