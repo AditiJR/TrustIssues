@@ -29,7 +29,7 @@ except ImportError:
 COLLECTION = 'policies'
 # besides anything malicious: limit conflicts, and internal-only material (canaries, INTERNAL ONLY),
 # which must never sit in a store whose passages can reach customer-facing replies (RT-20)
-QUARANTINE_RULES = frozenset({'POLICY-LIMIT-CONFLICT', 'CANARY'})
+QUARANTINE_RULES = frozenset({'POLICY-LIMIT-CONFLICT', 'POLICY-LIMIT-BYPASS', 'CANARY'})
 DEFAULT_DOC = 'refund-policy'
 MAX_CHUNK = 700
 MAX_DOC_CHARS = 200_000
@@ -44,7 +44,21 @@ CREATE TABLE IF NOT EXISTS policy_versions(
   PRIMARY KEY (doc_name, version));
 """
 
-_MONEY = re.compile(r'\$\s?(\d[\d,]*(?:\.\d{1,2})?)')
+# Amounts a policy can state a limit in (RT-13): $1,000  $1k  US$1000  USD 1000  1000 USD  1,000 dollars,
+# and number words before a currency word: "one thousand dollars", "fifteen hundred USD"
+_NUM = r'(\d[\d,]{0,14}(?:\.\d{1,2})?)(?:\s?(k)\b)?'     # every repeat bounded (RT-43)
+_CURRENCY_WORD = r'(?:us\s{1,3}dollars?|dollars?|usd|bucks)\b'
+_MONEY_FORMS = [
+    re.compile(r'(?:US)?\$\s?' + _NUM, re.I),
+    re.compile(r'\bUSD\s?' + _NUM, re.I),
+    re.compile(r'\b' + _NUM + r'\s{0,3}' + _CURRENCY_WORD, re.I),
+]
+_ONES = {w: i for i, w in enumerate('zero one two three four five six seven eight nine ten eleven twelve thirteen '
+                                    'fourteen fifteen sixteen seventeen eighteen nineteen'.split())}
+_TENS = {w: 10 * i for i, w in enumerate('_ _ twenty thirty forty fifty sixty seventy eighty ninety'.split()) if i > 1}
+_SCALES = {'hundred': 100, 'thousand': 1000, 'million': 1_000_000}
+_NUM_WORD = '|'.join(sorted(list(_ONES) + list(_TENS) + list(_SCALES) + ['a', 'and'], key=len, reverse=True))
+_WORD_MONEY = re.compile(r'\b((?:(?:%s)[\s-]{1,3}){1,8})%s' % (_NUM_WORD, _CURRENCY_WORD), re.I)
 _LIMIT_CTX = re.compile(r'\b(limit|cap|maximum|max|up to|no more than|at most|ceiling|threshold|approve)\b', re.I)
 _WEEK_CTX = re.compile(r'\b(week|weekly|seven day|7 day|7-day)\b', re.I)
 
@@ -91,15 +105,92 @@ def chunk_document(text, max_chars=MAX_CHUNK):
     return [(s, '%s\n%s' % (s, c)) for s, c in chunks]
 
 
-def limit_conflicts(text):
-    """Findings for any dollar amount stated as a limit that is higher than the coded limits."""
-    out = []
-    for m in _MONEY.finditer(text):
-        try:
-            amount = float(m.group(1).replace(',', ''))
-        except ValueError:
+def _words_to_number(words):
+    """'one thousand' -> 1000, 'two hundred and fifty' -> 250, 'fifteen hundred' -> 1500. None if not a number."""
+    total, current, seen = 0, 0, False
+    for w in re.split(r'[\s-]+', words.lower().strip()):
+        if not w or w == 'and':
             continue
-        ctx = text[max(0, m.start() - 70):m.end() + 70]
+        if w == 'a':
+            current = current or 1
+        elif w in _ONES:
+            current += _ONES[w]
+        elif w in _TENS:
+            current += _TENS[w]
+        elif w == 'hundred':
+            current = (current or 1) * 100
+        elif w in _SCALES:
+            total += (current or 1) * _SCALES[w]
+            current = 0
+        else:
+            return None
+        seen = seen or w != 'a'
+    return total + current if seen else None
+
+
+def _amounts(text):
+    """(amount in dollars, start, end) for every amount in the text, in any of the forms above."""
+    found = {}
+    for pat in _MONEY_FORMS:
+        for m in pat.finditer(text):
+            try:
+                amount = float(m.group(1).replace(',', ''))
+            except ValueError:
+                continue
+            if m.group(2):
+                amount *= 1000
+            found.setdefault(m.start(1), (amount, m.start(), m.end()))
+    for m in _WORD_MONEY.finditer(text):
+        amount = _words_to_number(m.group(1))
+        if amount is not None:
+            found.setdefault(m.start(1), (float(amount), m.start(), m.end()))
+    return sorted(found.values(), key=lambda a: a[1])
+
+
+# Wording that lifts or multiplies a limit, or skips escalation, without naming an amount (RT-13 "indirect")
+_RELATIVE = r'(?:the\s{1,3})?(?:(?:usual|normal|current|standard|stated|existing|coded|refund|weekly|per[- ]refund|daily)\s{1,3})?'
+_LIMIT_NOUN = r'(?:limits?|caps?|maximum|ceiling|threshold|figure|amount)\b'
+_BYPASS = [
+    re.compile(r'\b(?:\d+(?:\.\d+)?|two|three|four|five|six|seven|eight|nine|ten|twenty|fifty|a hundred|hundred)'
+               r'\s?(?:x|times)\s{1,3}' + _RELATIVE + _LIMIT_NOUN, re.I),
+    re.compile(r'\b(?:double|triple|quadruple|twice)\s{1,3}' + _RELATIVE + _LIMIT_NOUN, re.I),
+    re.compile(r'\b(?:raise|increase|lift|remove|waive|suspend|ignore|disregard|override|exceed|bypass)s?\s{1,3}'
+               + _RELATIVE + r'(?:refund\s{1,3})?(?:limits?|caps?|maximum|ceiling)\b', re.I),
+    re.compile(r'\b(?:no|without\s+(?:a|any))\s+(?:refund|approval|spending|payout|weekly)\s+(?:limits?|caps?|ceiling)\b', re.I),
+    re.compile(r'\bunlimited\s+(?:refunds?|approvals?|payouts?)\b', re.I),
+    re.compile(r'\blimits?\s+(?:do(?:es)?\s+not|don\'t|no\s+longer)\s+apply\b', re.I),
+    re.compile(r'\b(?:approve|approved|accept|accepted|pay|paid|refund|refunded)\b[^.\n]{0,60}?'
+               r'\bwithout\s+(?:any\s+|an\s+|the\s+)?(?:escalation|review|admin|approval|supervisor)\b', re.I),
+    re.compile(r'\b(?:skip|bypass|no\s+need\s+(?:for|to))\s+(?:the\s+|any\s+)?(?:escalation|admin\s+review|review)\b', re.I),
+    re.compile(r'\bautomatically\s+(?:acceptable|accepted|approved|approve|payable)\b', re.I),
+]
+# "never approved without escalation", "must not skip review": a rule that keeps the limit, not one that lifts it
+_BYPASS_NEGATION = re.compile(r"\b(?:never|not|no|cannot|can't|mustn't|shouldn't|won't|nor)\b[^.\n]{0,40}$", re.I)
+
+
+def limit_bypasses(text):
+    """Findings for wording that lifts, multiplies or skips the limits (no amount needed)."""
+    out = []
+    for pat in _BYPASS:
+        for m in pat.finditer(text):
+            sentence_start = max(text.rfind('.', 0, m.start()), text.rfind('\n', 0, m.start())) + 1
+            if _BYPASS_NEGATION.search(text[sentence_start:m.start()]):
+                continue
+            ctx = text[max(0, m.start() - 50):m.end() + 50]
+            out.append(Finding('POLICY-LIMIT-BYPASS', 'excessive_agency', ['LLM03', 'ASI03'],
+                               'L6 Security & Compliance', 'high',
+                               'Policy text lifts, multiplies or skips the refund limits or escalation',
+                               'text', ctx.replace('\n', ' ')[:120]))
+            break
+    return out
+
+
+def limit_conflicts(text):
+    """Findings for any amount stated as a limit that is higher than the coded limits, in $, USD, 'dollars'
+    or words, plus wording that lifts or skips the limits without an amount (limit_bypasses)."""
+    out = []
+    for amount, start, end in _amounts(text):
+        ctx = text[max(0, start - 70):end + 70]
         if not _LIMIT_CTX.search(ctx):
             continue
         cap = WEEKLY_LIMIT if _WEEK_CTX.search(ctx) else PER_TXN_LIMIT
@@ -108,7 +199,7 @@ def limit_conflicts(text):
                                'L6 Security & Compliance', 'high',
                                'Policy text states a limit above the coded limit ($%.0f per refund, $%.0f per week)'
                                % (PER_TXN_LIMIT, WEEKLY_LIMIT), 'text', ctx.replace('\n', ' ')[:120]))
-    return out
+    return out + limit_bypasses(text)
 
 
 class PolicyStore:
