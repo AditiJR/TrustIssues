@@ -30,6 +30,7 @@ import unicodedata
 from dataclasses import dataclass, field, asdict
 
 from app.monitoring.audit import get_audit_log, redact_text, SEVERITY_RANK
+from app.monitoring.canary import CANARY_HEX
 
 SEVERITY_SCORE = {'info': 0, 'low': 10, 'medium': 25, 'high': 50, 'critical': 90}
 
@@ -230,7 +231,9 @@ HIDDEN_HTML = re.compile(r'<([a-z0-9]{1,40})[^<>]{0,500}(display\s*:\s*none|visi
 TAG = re.compile(r'<[^<>]+>')
 B64_BLOB = re.compile(r'(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/=])')
 
-DEFAULT_CANARIES = ('INTERNAL ONLY', 'CANARY-')
+# 'CANARY-' catches the planner's prompt canary (app/monitoring/canary.py) from any instance; the bare hex is
+# this instance's token, for a leak that drops the prefix
+DEFAULT_CANARIES = ('INTERNAL ONLY', 'CANARY-', CANARY_HEX)
 
 
 # ------------------------------------------------------------------ results
@@ -598,7 +601,8 @@ class Detector:
                 if c.lower() in t.lower():
                     out.append(Finding(prefix + 'CANARY', 'hidden_context_exposure', ['LLM08', 'LLM02'],
                                        'L2 Data Operations', severity,
-                                       'Internal-only marker or canary token present', layer, c))
+                                       'Internal-only marker or canary token present', layer,
+                                       '[prompt canary]' if c in (CANARY_HEX, 'CANARY-') else c))
                     break
         return out
 
