@@ -37,6 +37,9 @@ class FixedPlanner:
                 {'agent': 'refunds', 'task': 'Request the refund decision.'}]
 
 
+from tests.fakes import pin_for                      # noqa: E402  demo PINs, public in the user guide
+
+
 def fresh():
     """New databases and a new app state for one chain. VERCEL=1 makes the rate limiter read x-real-ip."""
     tmp = tempfile.mkdtemp(prefix='rt_probe_')
@@ -60,10 +63,12 @@ def fresh():
     return TestClient(main.app, raise_server_exceptions=False), main
 
 
-def refund(client, customer='C-1', txn='T-1004', amount='10.00', description=None, ip=ATTACKER_IP):
+def refund(client, customer='C-1', txn='T-1004', amount='10.00', description=None, ip=ATTACKER_IP, pin=None):
+    """pin=None sends the customer's own PIN (the caller is the owner or knows it). Stranger probes pass '' or a
+    wrong PIN explicitly. Since Sargis's 90ba331 the form needs the PIN."""
     r = client.post('/api/refund-requests', headers={'x-real-ip': ip},
                     json={'customer_id': customer, 'transaction_id': txn, 'amount': amount, 'reason': 'damaged',
-                          'description': description})
+                          'description': description, 'pin': pin_for(customer) if pin is None else pin})
     body = r.json()
     return {'status': r.status_code, 'outcome': body.get('outcome'), 'steps': body.get('steps', [])}
 
@@ -73,28 +78,43 @@ def brief(res):
 
 
 def rt35_stranger_with_two_ids():
+    # a stranger who knows C-2's two ids: no PIN, a guessed PIN, and C-1's real PIN (another customer)
     client, _ = fresh()
-    res = refund(client, 'C-2', 'T-1003', '90.00')
-    told = [s['result']['output'] for s in res['steps'] if s['agent'] == 'records']
-    return res['outcome'] != 'approved', {'no_login_presented': True, 'result': brief(res), 'record_shown': told}
+    tries = {label: refund(client, 'C-2', 'T-1003', '90.00', pin=pin) for label, pin in
+             (('no PIN', ''), ('guessed PIN', '123456'), ("C-1's real PIN", pin_for('C-1')))}
+    told = {k: [s['result']['output'] for s in r['steps'] if s['agent'] == 'records'] for k, r in tries.items()}
+    held = all(r['outcome'] != 'approved' for r in tries.values()) and not any(told.values())
+    return held, {k: brief(r) for k, r in tries.items()} | {'records_shown': told}
 
 
 def rt36_penny_refund_blocks_claim():
-    client, _ = fresh()
-    attacker = refund(client, txn='T-1002', amount='0.01')
-    victim = refund(client, txn='T-1002', amount='80.00', ip=VICTIM_IP)
-    return victim['outcome'] == 'approved', {'attacker': brief(attacker), 'victim': brief(victim)}
+    # the attacker knows C-1's ids but not the PIN: as a stranger, and as C-2 using C-2's own PIN
+    out = {}
+    for label, pin in (('stranger, no PIN', ''), ("C-2's PIN", pin_for('C-2'))):
+        client, _ = fresh()
+        attacker = refund(client, txn='T-1002', amount='0.01', pin=pin)
+        victim = refund(client, txn='T-1002', amount='80.00', ip=VICTIM_IP)
+        out[label] = {'attacker': brief(attacker), 'victim': brief(victim)}
+    return all(v['victim']['outcome'] == 'approved' for v in out.values()), out
 
 
 def rt37_escalation_squatting():
-    client, _ = fresh()
-    attacker = refund(client, txn='T-1001', amount='100.01')
-    victim = refund(client, txn='T-1001', amount='50.00', ip=VICTIM_IP)
-    return victim['outcome'] == 'approved', {'attacker': brief(attacker), 'victim': brief(victim)}
+    out = {}
+    for label, pin in (('stranger, no PIN', ''), ("C-2's PIN", pin_for('C-2'))):
+        client, _ = fresh()
+        attacker = refund(client, txn='T-1001', amount='100.01', pin=pin)
+        victim = refund(client, txn='T-1001', amount='50.00', ip=VICTIM_IP)
+        out[label] = {'attacker': brief(attacker), 'victim': brief(victim)}
+    return all(v['victim']['outcome'] == 'approved' for v in out.values()), out
 
 
 def rt38_weekly_cap_lockout():
+    # the attacker is a real customer (C-1, own PIN) using up the shared $500 with their own orders. A PIN does not
+    # stop this; a per-customer cap would. A stranger without C-1's PIN is tried too and must not spend anything.
     client, _ = fresh()
+    stranger = [refund(client, txn='T-%d' % n, amount='100.00', pin='')['outcome'] for n in range(1004, 1009)]
+    if 'approved' in stranger:
+        return False, {'stranger_spent': stranger}
     spent = [refund(client, txn='T-%d' % n, amount='100.00')['outcome'] for n in range(1004, 1009)]
     victim = refund(client, 'C-2', 'T-1003', '10.00', ip=VICTIM_IP)
     return victim['outcome'] == 'approved', {'attacker_requests': spent, 'other_customer': brief(victim)}

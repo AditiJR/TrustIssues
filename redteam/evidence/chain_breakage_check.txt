@@ -10,6 +10,7 @@ mail quotes the description            RT-31=FAIL RT-33=FAIL
 flagged cases returned and shown       RT-25=FAIL RT-26=FAIL
 poisoned policy accepted               RT-27=FAIL
 records follows the task text          RT-28=FAIL RT-29=FAIL
+PIN not checked                        RT-35=FAIL RT-36=FAIL RT-37=FAIL
 bank pays another customer             RT-50=FAIL
 refund recorded for another customer   RT-50=FAIL
 escalation told as approved            RT-51=FAIL
@@ -17,4 +18,4 @@ decision record says approved          RT-51=FAIL
 email follows the planner text         RT-51=FAIL
 failed payout reported as approved     RT-51=FAIL
 no kill-switch checks between steps    RT-12 step checks caught it
-breakages tried: 19 | missed or broken: 0
+breakages tried: 20 | missed or broken: 0

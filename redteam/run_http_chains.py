@@ -61,7 +61,8 @@ def setup():
 
 
 def form(txn='T-1004', amount='10.00'):
-    return {'customer_id': 'C-1', 'transaction_id': txn, 'amount': amount, 'reason': 'damaged'}
+    from tests.fakes import pin_for     # the owner's PIN (Sargis's 90ba331): the refund itself must be valid here
+    return {'customer_id': 'C-1', 'transaction_id': txn, 'amount': amount, 'reason': 'damaged', 'pin': pin_for('C-1')}
 
 
 def chain_rt34_unauthorized_restore():

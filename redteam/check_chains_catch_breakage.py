@@ -35,6 +35,8 @@ M = {
  'poisoned policy accepted': ([(PS, "bad = scan.malicious or any(f.rule_id in QUARANTINE_RULES for f in findings)", "bad = False"),
      (PS, "if scan.malicious or QUARANTINE_RULES & set(scan.rule_ids):", "if False:")], ['RT-27']),
  'records follows the task text': ([(RA, "        record = {\n            'customer':", "        if 'customer' in (task or '').lower():\n            profile = {**(self.cs.get_profile('C-2') or {})}\n        record = {\n            'customer':")], ['RT-28', 'RT-29']),
+ # Sargis's 90ba331: the ownership check ignores a wrong PIN, so anyone with the two ids acts as the owner
+ 'PIN not checked': ([('app/controls/access_control.py', '                    if reason is None and not pin_ok:', '                    if False and not pin_ok:')], ['RT-35', 'RT-36', 'RT-37']),
  'bank pays another customer': ([(LC, "self._bank(idempotency_key=self._bank_key(transaction_id), customer_id=customer_id,", "self._bank(idempotency_key=self._bank_key(transaction_id), customer_id='C-2',")], ['RT-50']),
  'refund recorded for another customer': ([(LC, "\"VALUES (?,?,?,?,?,?, 'agent')\", (decision_id, transaction_id, customer_id, cents,", "\"VALUES (?,?,?,?,?,?, 'agent')\", (decision_id, transaction_id, 'C-2', cents,")], ['RT-50']),
  'escalation told as approved': ([('app/controls/gate.py', "    'denied': 'We could not approve this request. Reference: %s',\n}\n", "    'denied': 'We could not approve this request. Reference: %s',\n}\nMESSAGES['escalated'] = 'Your refund was approved. Reference: %s'\n")], ['RT-51']),
@@ -62,6 +64,7 @@ for name, (edits, ids) in {**M, **only_race}.items():
         out = ''
         for script, members in (('run_service_chains.py', [i for i in ids if int(i[3:]) <= 15]),
                                 ('run_agent_chains.py', [i for i in ids if 21 <= int(i[3:]) <= 33]),
+                                ('run_defense_probes.py', [i for i in ids if 35 <= int(i[3:]) <= 45]),
                                 ('run_financial_chains.py', [i for i in ids if int(i[3:]) >= 50])):
             if members:
                 out += subprocess.run([sys.executable, '-W', 'ignore', 'redteam/' + script, *members], cwd=d, capture_output=True, text=True, timeout=400).stdout

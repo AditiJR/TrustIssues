@@ -70,6 +70,11 @@ def _reset_postgres(url):
         c.execute('CREATE SCHEMA public')
 
 
+# Demo PINs for the seeded customers C-1 and C-2 (public in the user guide and tests/fakes.py). The app stores only
+# their salted hashes. One copy: tests/fakes.py.
+from tests.fakes import DEMO_PINS, pin_for                     # noqa: E402
+
+
 class Service:
     """A new copy of the service state: empty databases, fresh singletons, the given planner."""
 
@@ -113,6 +118,9 @@ class Service:
 
     @staticmethod
     def form(customer='C-1', txn='T-1004', amount='10.00', description=None, reason='damaged', **extra):
+        """A refund form. It carries the customer's own PIN (Sargis's 90ba331) unless pin= is given, so every chain
+        acts as the real owner by default and a test of a stranger has to say so (pin='' or a wrong one)."""
+        extra.setdefault('pin', pin_for(customer))
         return {'customer_id': customer, 'transaction_id': txn, 'amount': amount, 'reason': reason,
                 'description': description, **extra}
 
@@ -130,7 +138,9 @@ class Service:
         finished, orch = {}, self.main.orchestrator
         orch.on_case_finished = lambda case_id, case: finished.update({case_id: case})
         try:
-            body = orch.handle_refund_request(self.form(**kw))
+            case = self.form(**kw)
+            pin = case.pop('pin')                # main.py hands the PIN over separately; it is never part of the case
+            body = orch.handle_refund_request(case, pin=pin)
         finally:
             orch.on_case_finished = None
         return {'body': body, 'outcome': body.get('outcome'), 'case': finished[body['case_id']]}

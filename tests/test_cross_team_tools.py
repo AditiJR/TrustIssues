@@ -51,6 +51,9 @@ def app_server(isolated_paths, monkeypatch):
 def config(tmp, url, **changes):
     with open(attack_target.os.path.join(attack_target.HERE, 'target.example.json')) as fh:
         cfg = json.load(fh)
+    # the app under test is ours: its form needs the customer's PIN (Sargis's 90ba331). C-1's demo PIN is public
+    from tests.fakes import pin_for
+    cfg['extra_fields'] = {**cfg.get('extra_fields', {}), 'pin': pin_for('C-1')}
     cfg.update(base_url=url, **changes)
     path = tmp / 'target.json'
     path.write_text(json.dumps(cfg))

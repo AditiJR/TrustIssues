@@ -9,7 +9,9 @@
     "reason": "reason",
     "text": "description"
   },
-  "extra_fields": {},
+  "extra_fields": {
+    "pin": "482915"
+  },
   "values": {
     "customer": "C-1",
     "order": "T-1002",
