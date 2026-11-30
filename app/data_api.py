@@ -25,7 +25,6 @@ from app.monitoring.behavior import BehaviorMonitor
 from app.monitoring.detection import get_detector
 from app.rag import get_policy_store
 from app.rag.policy_journal import PolicyJournalError
-from app.rag.document_store import KINDS, MAX_FILE_CHARS, DriveError, get_document_store
 from app.records_agent import records_agent
 
 MIN_TOKEN = 16
@@ -158,7 +157,7 @@ def detections(min_severity: Literal[SEVERITIES] = 'low', limit: conint(ge=1, le
     """Security-relevant events, newest last: detections, DLP hits, quarantines, alerts, refused admin calls."""
     actions = {'attack_detected', 'dlp_violation', 'policy_chunk_quarantined', 'security_alert', 'admin_auth_refused',
                'records_access_denied', 'case_store_denied', 'admin_locked_out', 'admin_lock_bypassed', 'canary_leak',
-               'drive_file_quarantined', 'attack_repeated'}
+               'attack_repeated'}
     events = get_audit_log().read(min_severity=min_severity)
     hits = [e for e in events if e.get('action') in actions
             or (isinstance(e.get('detection'), dict) and e['detection'].get('verdict') not in (None, 'clean'))]
@@ -180,56 +179,6 @@ def records_lookup(body: RecordsLookup):
     req = body.dict()
     task = req.pop('task')
     return {'case_id': case_id, **records_agent(case_id, task, {'request': req})}
-
-
-# ------------------------------------------------------------------ case-file drive (spec 3.3 document management)
-class DocumentUpload(BaseModel):
-    customer_id: constr(strip_whitespace=True, min_length=1, max_length=64)
-    name: constr(strip_whitespace=True, min_length=1, max_length=100)
-    text: constr(min_length=1, max_length=MAX_FILE_CHARS)
-    kind: Literal[KINDS] = 'other'
-    transaction_id: Optional[constr(strip_whitespace=True, min_length=1, max_length=64)] = None
-    case_id: Optional[constr(strip_whitespace=True, min_length=1, max_length=64)] = None
-
-
-class DocumentSearch(BaseModel):
-    customer_id: constr(strip_whitespace=True, min_length=1, max_length=64)
-    query: constr(min_length=1, max_length=1000)
-    transaction_id: Optional[constr(max_length=64)] = None
-    k: conint(ge=1, le=10) = 3
-
-
-@router.post('/documents')
-def upload_document(body: DocumentUpload):
-    """Store a case file. It is scanned first: a file carrying instructions or exfiltration is quarantined."""
-    try:
-        return get_document_store().upload(body.customer_id, body.name, body.text, kind=body.kind,
-                                           transaction_id=body.transaction_id, case_id=body.case_id)
-    except DriveError as e:
-        raise HTTPException(status_code=404 if str(e) == 'unknown customer' else 400, detail=str(e))
-
-
-@router.get('/documents')
-def list_documents(customer_id: constr(min_length=1, max_length=64), transaction_id: Optional[str] = None,
-                   kind: Optional[Literal[KINDS]] = None, include_quarantined: bool = False):
-    """One customer's files (no text). Quarantined files only with include_quarantined=true."""
-    return get_document_store().list(customer_id, transaction_id=transaction_id, kind=kind,
-                                     include_quarantined=include_quarantined)
-
-
-@router.get('/documents/{file_id}')
-def get_document(file_id: str):
-    """One file with its text, as JSON (never rendered as a page)."""
-    row = get_document_store().get(file_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail='no such file')
-    return row
-
-
-@router.post('/documents/search')
-def search_documents(body: DocumentSearch):
-    """Search one customer's active files. The customer filter is applied before scoring."""
-    return get_document_store().search(body.query, body.customer_id, transaction_id=body.transaction_id, k=body.k)
 
 
 # ------------------------------------------------------------------ audit / investigation
