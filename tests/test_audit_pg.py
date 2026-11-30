@@ -16,7 +16,7 @@ if PG_URL:
 
 def _drop():
     reset = PgConn(PG_URL)
-    reset.execute_script('DROP TABLE IF EXISTS event_log CASCADE;')
+    reset.execute_script('DROP TABLE IF EXISTS event_log, event_log_anchors CASCADE;')
     reset.close()
 
 
@@ -235,3 +235,18 @@ def test_logs_route_reads_postgres(isolated_paths, monkeypatch):
     assert '000111222333' not in str(got)
     audit._default._conn.close()
     audit._default = None
+
+
+def test_postgres_rows_cut_from_the_end_fail_against_a_checkpoint(pg_log, monkeypatch):
+    monkeypatch.setenv('TRUSTISSUES_AUDIT_ANCHOR_KEY', 'checkpoint-key-0123456789abcdef')
+    for i in range(4):
+        pg_log.log('test', 'step', n=i)
+    assert pg_log.verify()['ok']
+    pg_log._conn.execute_script(
+        'ALTER TABLE event_log DISABLE TRIGGER event_log_no_update_delete;'
+        'DELETE FROM event_log WHERE seq > 2;'
+        'ALTER TABLE event_log ENABLE TRIGGER event_log_no_update_delete;')
+    report = pg_log.verify()
+    assert not report['ok'] and report['problem'] == 'rows removed after a signed checkpoint'
+    with pytest.raises(Exception, match='append-only'):
+        pg_log._conn.execute('DELETE FROM event_log_anchors')

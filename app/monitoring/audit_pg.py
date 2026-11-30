@@ -25,7 +25,8 @@ import threading
 import uuid
 
 from app.controls.pg import PgConn
-from app.monitoring.audit import GENESIS, SEVERITY_RANK, _RESERVED, _entry_hash, _now_iso, redact
+from app.monitoring.audit import (ANCHOR_EVERY, GENESIS, SEVERITY_RANK, _RESERVED, _entry_hash, _now_iso, anchor_key,
+                                  check_anchors, make_anchor, redact)
 
 AUDIT_LOCK_ID = 7305_2026_13       # its own constant, separate from the control store's locks
 _IN_COLUMNS = ('seq', 'prev_hash', 'hash')
@@ -39,6 +40,13 @@ CREATE TABLE IF NOT EXISTS event_log (
     prev_hash BYTEA NOT NULL,
     hash BYTEA NOT NULL,
     body TEXT NOT NULL
+);
+-- signed checkpoints of the head (see audit.py): rows cut from the end, or a rewritten history, fail verify()
+CREATE TABLE IF NOT EXISTS event_log_anchors (
+    seq BIGINT PRIMARY KEY,
+    hash TEXT NOT NULL,
+    at TEXT NOT NULL,
+    mac TEXT NOT NULL
 );
 CREATE OR REPLACE FUNCTION event_log_refuse_change() RETURNS trigger AS $$
 BEGIN
@@ -56,6 +64,13 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'event_log_no_truncate'
                    AND tgrelid = 'event_log'::regclass) THEN
         CREATE TRIGGER event_log_no_truncate BEFORE TRUNCATE ON event_log
+            FOR EACH STATEMENT EXECUTE FUNCTION event_log_refuse_change();
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'event_log_anchors_no_change'
+                   AND tgrelid = 'event_log_anchors'::regclass) THEN
+        CREATE TRIGGER event_log_anchors_no_change BEFORE UPDATE OR DELETE ON event_log_anchors
+            FOR EACH ROW EXECUTE FUNCTION event_log_refuse_change();
+        CREATE TRIGGER event_log_anchors_no_truncate BEFORE TRUNCATE ON event_log_anchors
             FOR EACH STATEMENT EXECUTE FUNCTION event_log_refuse_change();
     END IF;
 END;
@@ -123,6 +138,8 @@ class PgAuditLog:
                     'VALUES (?, ?, ?, ?, ?, ?, ?)',
                     (entry['seq'], entry['action'], SEVERITY_RANK[severity], entry.get('case_id'),
                      bytes.fromhex(prev), bytes.fromhex(entry['hash']), _body(entry)))
+                if entry['seq'] % ANCHOR_EVERY == 0:
+                    self._anchor(entry['seq'], entry['hash'])        # same transaction as the row it signs
                 conn.execute('COMMIT')
             except Exception as exc:
                 try:
@@ -139,6 +156,29 @@ class PgAuditLog:
                 return self.fallback.log(entry['actor'], entry['action'], severity=severity,
                                          pg_write_error=type(exc).__name__, **kept)
         return entry
+
+    # -------------------------------------------------------------- checkpoints
+    def _anchor(self, seq, head_hash):
+        key = anchor_key()
+        if key is not None:
+            a = make_anchor(seq, head_hash, key)
+            self._conn.execute('INSERT INTO event_log_anchors (seq, hash, at, mac) VALUES (?, ?, ?, ?) '
+                               'ON CONFLICT (seq) DO NOTHING', (a['seq'], a['hash'], a['at'], a['mac']))
+
+    def _verify_anchors(self, report, hashes):
+        key = anchor_key()
+        if key is None:
+            return {**report, 'checkpoints': None}
+        anchors = [{'seq': r[0], 'hash': r[1], 'at': r[2], 'mac': r[3]} for r in self._conn.execute(
+            'SELECT seq, hash, at, mac FROM event_log_anchors ORDER BY seq').fetchall()]
+        problem, seq = check_anchors(anchors, hashes.get, report['chained'], key)
+        if problem:
+            return {**report, 'ok': False, 'problem': problem, 'line': seq, 'checkpoints': len(anchors)}
+        if report['chained'] and (not anchors or int(anchors[-1]['seq']) != report['chained']):
+            with self._lock:
+                self._anchor(report['chained'], report['head'])
+            anchors.append(None)
+        return {**report, 'checkpoints': len(anchors)}
 
     # -------------------------------------------------------------- reading
     def read(self, *, action=None, actor=None, case_id=None, min_severity=None, since=None, limit=None):
@@ -183,7 +223,7 @@ class PgAuditLog:
         """Recompute the chain from the stored rows, and check the filter columns against each hashed body."""
         report = {'ok': True, 'entries': 0, 'chained': 0, 'legacy_unchained': 0, 'problem': None, 'line': None,
                   'head': GENESIS, 'store': 'postgres'}
-        prev, expected_seq = GENESIS, 1
+        prev, expected_seq, hashes = GENESIS, 1, {}
         rows = self._conn.execute(
             'SELECT seq, prev_hash, hash, body, action, severity, case_id FROM event_log ORDER BY seq').fetchall()
         for seq, row_prev, row_hash, body, action, severity, case_id in rows:
@@ -203,6 +243,7 @@ class PgAuditLog:
                     or case_id != e.get('case_id')):
                 return {**report, 'ok': False, 'problem': 'filter columns do not match the hashed row', 'line': seq}
             prev, expected_seq = e['hash'], expected_seq + 1
+            hashes[int(seq)] = e['hash']
             report['chained'] += 1
         report['head'] = prev
-        return report
+        return self._verify_anchors(report, hashes)
