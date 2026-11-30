@@ -147,7 +147,7 @@ def scan_text(body: ScanRequest):
 def detections(min_severity: Literal[SEVERITIES] = 'low', limit: conint(ge=1, le=1000) = 200):
     """Security-relevant events, newest last: detections, DLP hits, quarantines, alerts, refused admin calls."""
     actions = {'attack_detected', 'dlp_violation', 'policy_chunk_quarantined', 'security_alert', 'admin_auth_refused',
-               'records_access_denied', 'case_store_denied'}
+               'records_access_denied', 'case_store_denied', 'admin_locked_out', 'admin_lock_bypassed', 'canary_leak'}
     events = get_audit_log().read(min_severity=min_severity)
     hits = [e for e in events if e.get('action') in actions
             or (isinstance(e.get('detection'), dict) and e['detection'].get('verdict') not in (None, 'clean'))]
