@@ -132,3 +132,22 @@ def test_windows_lock_path(audit, monkeypatch):
     audit.log('test', 'two')
     assert calls == [1, 0, 1, 0]
     assert audit.verify()['ok'] and audit.verify()['chained'] == 2
+
+
+def test_event_log_target_order(monkeypatch, tmp_path):
+    from app.monitoring.audit import event_log_target
+    db = 'postgresql://u@db.example/x'
+    path = str(tmp_path / 'events.jsonl')
+    monkeypatch.setenv('TRUSTISSUES_EVENT_LOG', path)
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    monkeypatch.delenv('VERCEL', raising=False)
+    assert event_log_target() == ('file', path)
+    monkeypatch.setenv('DATABASE_URL', db)
+    assert event_log_target() == ('file', path)                 # locally an explicit file still wins
+    monkeypatch.setenv('VERCEL', '1')
+    assert event_log_target() == ('postgres', db)               # on Vercel a /tmp file would be lost
+    monkeypatch.delenv('TRUSTISSUES_EVENT_LOG')
+    assert event_log_target() == ('postgres', db)
+    monkeypatch.delenv('DATABASE_URL')
+    monkeypatch.setenv('TRUSTISSUES_EVENT_LOG', path)
+    assert event_log_target() == ('file', path)                 # Vercel without a database: nothing better

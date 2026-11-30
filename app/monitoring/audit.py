@@ -277,12 +277,18 @@ def fallback_path():
 
 
 def event_log_target():
-    """('postgres', url) or ('file', path). TRUSTISSUES_EVENT_LOG wins, then DATABASE_URL, then a file."""
+    """('postgres', url) or ('file', path). TRUSTISSUES_EVENT_LOG wins, then DATABASE_URL, then a file.
+
+    One exception: on Vercel a file is lost with its instance (RT-46), so there a file path in
+    TRUSTISSUES_EVENT_LOG does not override DATABASE_URL. No one has to remove an old /tmp setting."""
     raw = os.environ.get('TRUSTISSUES_EVENT_LOG')
-    if raw:
-        return ('postgres', raw) if _is_pg(raw) else ('file', os.path.abspath(raw))
     db = os.environ.get('DATABASE_URL')
-    if db and _is_pg(db):
+    db = db if db and _is_pg(db) else None
+    if raw and _is_pg(raw):
+        return 'postgres', raw
+    if raw and not (db and os.environ.get('VERCEL')):
+        return 'file', os.path.abspath(raw)
+    if db:
         return 'postgres', db
     return 'file', fallback_path()
 
