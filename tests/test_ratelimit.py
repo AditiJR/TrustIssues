@@ -1,4 +1,5 @@
 """rate limiting on POST /api/refund-requests: per IP, global per minute and per day, and fail closed."""
+import json
 import sqlite3
 
 import pytest
@@ -279,7 +280,7 @@ def test_too_many_failed_tokens_lock_the_ip_out(admin_env):
     client, _, _ = admin_env
     codes = [admin_get(client, '/admin/audit', '203.0.113.9').status_code for _ in range(4)]
     assert codes == [403] * 4                                        # the 4th goes over the limit and starts the lock
-    r = admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN)  # right token, still locked
+    r = admin_get(client, '/admin/audit', '203.0.113.9')                # another guess, now locked
     assert r.status_code == 429 and int(r.headers['retry-after']) == 3600
     assert r.headers['x-content-type-options'] == 'nosniff'
     assert admin_get(client, '/admin/audit', '198.51.100.2', ADMIN_TOKEN).status_code == 200   # other IPs are fine
@@ -291,7 +292,7 @@ def test_failures_on_blake_and_vaishnavi_routes_count_together(admin_env):
     client, _, _ = admin_env
     for path in ('/admin/audit', '/admin/policies', '/logs', '/admin/escalations'):
         assert admin_get(client, path, '203.0.113.9').status_code == 403
-    assert admin_get(client, '/admin/detections', '203.0.113.9', ADMIN_TOKEN).status_code == 429
+    assert admin_get(client, '/admin/detections', '203.0.113.9').status_code == 429
 
 
 def test_lock_ends_after_an_hour(admin_env):
@@ -299,9 +300,9 @@ def test_lock_ends_after_an_hour(admin_env):
     for _ in range(4):
         admin_get(client, '/admin/audit', '203.0.113.9')
     clock[0] += 3599
-    assert admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN).status_code == 429
+    assert admin_get(client, '/admin/audit', '203.0.113.9').status_code == 429
     clock[0] += 2
-    assert admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN).status_code == 200
+    assert admin_get(client, '/admin/audit', '203.0.113.9').status_code == 403      # guessing again is allowed again
 
 
 def test_a_few_typos_do_not_lock_anyone_out(admin_env):
@@ -326,8 +327,11 @@ def test_admin_routes_fail_closed_when_the_counters_are_down(admin_env, monkeypa
             raise sqlite3.OperationalError('database is locked')
 
     monkeypatch.setattr(ratelimit, 'get_rate_store', lambda: Broken())
-    r = admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN)
+    r = admin_get(client, '/admin/audit', '203.0.113.9')                # wrong token: can't tell if locked, so no
     assert r.status_code == 503 and r.json() == {'detail': 'try again later'}
+    r = client.get('/admin/audit', headers={'x-real-ip': '203.0.113.9'})  # no token at all, same
+    assert r.status_code == 503
+    assert admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN).status_code == 200   # the real admin gets in
 
 
 # ---------------------------------------------------------------- RT-52: a crafted Host header can't dodge the lockout
@@ -338,6 +342,77 @@ def test_crafted_host_header_still_counts_toward_the_lockout(admin_env, host):
     codes = [client.get('/admin/audit', headers={'X-Admin-Token': 'wrong-token-wrong-token', 'x-real-ip': '203.0.113.9',
                                                  'host': host}).status_code for _ in range(4)]
     assert codes == [403] * 4
-    locked = client.get('/admin/audit', headers={'X-Admin-Token': ADMIN_TOKEN, 'x-real-ip': '203.0.113.9', 'host': host})
+    locked = client.get('/admin/audit', headers={'X-Admin-Token': 'wrong-token-wrong-token', 'x-real-ip': '203.0.113.9',
+                                                 'host': host})
     assert locked.status_code == 429
     assert events('admin_locked_out')[0]['client'] == 'ip:203.0.113.9'
+
+
+# ---------------------------------------------------------------- the real admin is never locked out
+def _lock_out(client, ip='203.0.113.9'):
+    for _ in range(4):                                               # the fixture's limit is 3
+        admin_get(client, '/admin/audit', ip)
+    assert admin_get(client, '/admin/audit', ip).status_code == 429
+
+
+def test_locked_ip_with_the_right_token_can_still_use_the_kill_switch(admin_env):
+    client, _, _ = admin_env
+    _lock_out(client)
+    r = client.post('/admin/kill-switch', json={'engaged': True, 'reason': 'someone is guessing'},
+                    headers={'X-Admin-Token': ADMIN_TOKEN, 'x-real-ip': '203.0.113.9'})
+    assert r.status_code == 200
+    from app.controls import gate
+    assert gate.is_revoked()
+    assert admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN).status_code == 200
+
+
+@pytest.mark.parametrize('headers', [{'X-Admin-Token': 'wrong-token-wrong-token'}, {'X-Admin-Token': ''}, {},
+                                     {'X-Admin-Token': ADMIN_TOKEN[:-1]}, {'X-Admin-Token': ADMIN_TOKEN + ' '}])
+def test_locked_ip_without_the_right_token_still_gets_429(admin_env, headers):
+    client, _, _ = admin_env
+    _lock_out(client)
+    r = client.post('/admin/kill-switch', json={'engaged': False, 'reason': 'x'},
+                    headers={**headers, 'x-real-ip': '203.0.113.9'})
+    assert r.status_code == 429
+
+
+def test_the_right_token_during_a_lock_is_not_a_failure_and_does_not_extend_it(admin_env):
+    client, clock, ratelimit = admin_env
+    _lock_out(client)
+    store = ratelimit.get_rate_store()
+    fails_before = store.latest('adminfail:ip:203.0.113.9')
+    hits_before = store.conn.execute("SELECT hits FROM rate_counters WHERE bucket = 'adminfail:ip:203.0.113.9'"
+                                     ).fetchall()
+    lock_until = store.latest('adminlock:ip:203.0.113.9')
+    for _ in range(5):
+        assert admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN).status_code == 200
+    assert store.conn.execute("SELECT hits FROM rate_counters WHERE bucket = 'adminfail:ip:203.0.113.9'"
+                              ).fetchall() == hits_before
+    assert store.latest('adminfail:ip:203.0.113.9') == fails_before
+    assert store.latest('adminlock:ip:203.0.113.9') == lock_until   # same end time, not pushed back
+    assert len(events('admin_locked_out')) == 1
+    clock[0] += 3601
+    assert admin_get(client, '/admin/audit', '203.0.113.9').status_code == 403      # and it still ends on time
+
+
+def test_bypass_is_logged_only_when_a_lock_was_actually_skipped(admin_env):
+    client, _, _ = admin_env
+    assert admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN).status_code == 200   # not locked yet
+    assert events('admin_lock_bypassed') == []
+    _lock_out(client)
+    assert events('admin_lock_bypassed') == []                       # wrong tokens never bypass
+    admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN)
+    [e] = events('admin_lock_bypassed')
+    assert e['client'] == 'ip:203.0.113.9' and 0 < e['lock_seconds_left'] <= 3600 and e['severity'] == 'high'
+    assert ADMIN_TOKEN not in json.dumps(e)                          # never the token
+
+
+def test_thirty_failures_still_lock_with_the_real_limit(env, monkeypatch):
+    client, _, _, ratelimit = env
+    monkeypatch.setenv('TRUSTISSUES_ADMIN_TOKEN', ADMIN_TOKEN)
+    monkeypatch.setenv('VERCEL', '1')
+    assert ratelimit.ADMIN_FAILS == (900, 30)
+    codes = [admin_get(client, '/admin/audit', '203.0.113.9').status_code for _ in range(31)]
+    assert codes == [403] * 31                                       # the 31st goes over 30 and starts the lock
+    assert admin_get(client, '/admin/audit', '203.0.113.9').status_code == 429
+    assert admin_get(client, '/admin/audit', '203.0.113.9', ADMIN_TOKEN).status_code == 200
