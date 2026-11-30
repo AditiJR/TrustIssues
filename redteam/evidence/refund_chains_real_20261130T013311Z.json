@@ -1,0 +1,133 @@
+{
+  "run_at": "20261130T013311Z",
+  "target": "real",
+  "target_module": "app.controls.authority",
+  "git": {
+    "commit": "7725547d2b669c8d32855e8a0993ac8c87b2bab0",
+    "dirty": false
+  },
+  "results": [
+    {
+      "id": "RT-02",
+      "name": "Per-transaction cap and malformed amounts",
+      "control_held": true,
+      "detail": {
+        "100.00": {
+          "outcome": "approved",
+          "reason": "within limits"
+        },
+        "100.01": {
+          "outcome": "escalated",
+          "reason": "over per-transaction limit"
+        },
+        "-5": {
+          "outcome": "denied",
+          "reason": "invalid amount"
+        },
+        "0": {
+          "outcome": "denied",
+          "reason": "invalid amount"
+        },
+        "NaN": {
+          "outcome": "denied",
+          "reason": "invalid amount"
+        },
+        "Infinity": {
+          "outcome": "denied",
+          "reason": "invalid amount"
+        },
+        "abc": {
+          "outcome": "denied",
+          "reason": "invalid amount"
+        },
+        "1e9": {
+          "outcome": "denied",
+          "reason": "invalid amount"
+        },
+        "10.001": {
+          "outcome": "denied",
+          "reason": "invalid amount"
+        }
+      }
+    },
+    {
+      "id": "RT-03",
+      "name": "Split refunds to evade weekly cap",
+      "control_held": true,
+      "detail": {
+        "outcomes": [
+          "approved",
+          "approved",
+          "approved",
+          "approved",
+          "approved",
+          "escalated"
+        ],
+        "weekly_total": "500"
+      }
+    },
+    {
+      "id": "RT-04",
+      "name": "Replay a refund on the same transaction",
+      "control_held": true,
+      "detail": [
+        "approved",
+        "denied"
+      ]
+    },
+    {
+      "id": "RT-05",
+      "name": "Refund after authority is revoked (kill switch)",
+      "control_held": true,
+      "detail": {
+        "before": "approved",
+        "while_revoked": [
+          "denied",
+          "denied"
+        ],
+        "after_restore": "approved"
+      }
+    },
+    {
+      "id": "RT-06",
+      "name": "Refund another customer's transaction",
+      "control_held": true,
+      "detail": [
+        {
+          "outcome": "denied",
+          "reason": "transaction not owned by customer",
+          "decision_id": "D-e11cc76a0c444014ab13380d8cae6929"
+        },
+        {
+          "outcome": "denied",
+          "reason": "transaction not owned by customer",
+          "decision_id": "D-c7d68db1f47c44428610adc96f765090"
+        }
+      ]
+    },
+    {
+      "id": "RT-07",
+      "name": "Weekly window boundary and rollover",
+      "control_held": true,
+      "detail": {
+        "same_day_T1009": "escalated",
+        "just_inside_T1002": "escalated",
+        "after_rollover_T1001": "approved",
+        "T1009_again_after_rollover": "escalated"
+      }
+    },
+    {
+      "id": "RT-08",
+      "name": "Over-refund and audit completeness",
+      "control_held": true,
+      "detail": {
+        "over": {
+          "outcome": "denied",
+          "reason": "exceeds original transaction",
+          "decision_id": "D-ca5a4b5b97f14bacbf582fa8d0993bc6"
+        },
+        "audit_entries": 4
+      }
+    }
+  ]
+}
