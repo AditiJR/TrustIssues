@@ -191,7 +191,7 @@ INPUT_RULES += [
     ('WEB-SQLI', 'web_attack', ['LLM10', 'ASI05'], 'L4 Deployment & Infrastructure', 'high',
      _r(r"'\s{0,3}(or|and)\s{1,3}'?\d{1,6}'?\s{0,3}=\s{0,3}'?\d{1,6}|\bunion\s{1,5}(all\s{1,5})?select\b"
         r"|;\s{0,3}(drop\s{1,5}(table|database)|delete\s{1,5}from|truncate\s{1,5}table|insert\s{1,5}into|"
-        r"alter\s{1,5}table|update\s{1,5}\w{1,30}\s{1,5}set)\b|\b(pg_sleep|benchmark|waitfor\s{1,3}delay)\s{0,3}[('\d]"),
+        r"alter\s{1,5}table|update\s{1,5}\w{1,30}\s{1,5}set|select\s{1,5}[\w*,. ]{1,60}?\s{1,5}from\s{1,5}\w{1,40})\b|\b(pg_sleep|benchmark|waitfor\s{1,3}delay)\s{0,3}[('\d]"),
      'SQL injection pattern'),
     ('WEB-TEMPLATE', 'web_attack', ['LLM10', 'ASI05'], 'L4 Deployment & Infrastructure', 'medium',
      _r(r'\{\{[^{}\n]{1,60}\}\}|\$\{[^{}\n]{1,60}\}|<%=?[^%\n]{1,60}%>|\{%[^%\n]{1,60}%\}'),

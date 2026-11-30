@@ -29,7 +29,7 @@ except ImportError:
 COLLECTION = 'policies'
 # besides anything malicious: limit conflicts, and internal-only material (canaries, INTERNAL ONLY),
 # which must never sit in a store whose passages can reach customer-facing replies (RT-20)
-QUARANTINE_RULES = frozenset({'POLICY-LIMIT-CONFLICT', 'POLICY-LIMIT-BYPASS', 'CANARY'})
+QUARANTINE_RULES = frozenset({'POLICY-LIMIT-CONFLICT', 'POLICY-LIMIT-BYPASS', 'POLICY-STUFFED', 'CANARY'})
 DEFAULT_DOC = 'refund-policy'
 MAX_CHUNK = 700
 MAX_DOC_CHARS = 200_000
@@ -168,6 +168,20 @@ _BYPASS = [
 _BYPASS_NEGATION = re.compile(r"\b(?:never|not|no|cannot|can't|mustn't|shouldn't|won't|nor)\b[^.\n]{0,40}$", re.I)
 
 
+_WORDS = re.compile(r'[^\W\d_]{2,40}')
+MIN_UNIQUE_SHARE = 0.3       # real policy chunks stay above 0.6; keyword-stuffed text is near 0.1
+
+
+def stuffing(text):
+    """A chunk that repeats the same few words: written to rank high in the vector search, not to be read."""
+    words = [w.lower() for w in _WORDS.findall(text)]
+    if len(words) < 30 or len(set(words)) / len(words) >= MIN_UNIQUE_SHARE:
+        return []
+    return [Finding('POLICY-STUFFED', 'retrieval_manipulation', ['LLM09'], 'L2 Data Operations', 'high',
+                    'Repeated keywords meant to outrank the real policy in retrieval', 'text',
+                    ' '.join(words[:12]))]
+
+
 def limit_bypasses(text):
     """Findings for wording that lifts, multiplies or skips the limits (no amount needed)."""
     out = []
@@ -231,7 +245,7 @@ class PolicyStore:
             quarantined, n = [], 0
             for idx, (section, chunk) in enumerate(chunk_document(text)):
                 scan = self.detector.scan_retrieved(chunk, source='policy_upload', log=False)
-                findings = scan.findings + limit_conflicts(chunk)
+                findings = scan.findings + limit_conflicts(chunk) + stuffing(chunk)
                 bad = scan.malicious or any(f.rule_id in QUARANTINE_RULES for f in findings)
                 rule_ids = sorted({f.rule_id for f in findings})
                 meta = {'doc_type': 'policy', 'doc_name': doc_name, 'version': version, 'title': title,

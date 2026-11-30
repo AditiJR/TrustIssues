@@ -226,3 +226,8 @@ def test_outbound_leaks_in_disguise_are_blocked(detector, text, rule):
 def test_ordinary_replies_pass_the_outbound_check(detector, text):
     assert detector.scan_output(text, customer_id='C-1', allowed_emails=['c1.customer@shop.example.test'],
                                 log=False).clean
+
+
+def test_select_injection_in_a_field(detector):
+    assert 'WEB-SQLI' in detector.scan_input('"; SELECT * FROM customers; --', log=False).rule_ids
+    assert detector.scan_input('Please select the item from the list I sent.', log=False).clean
