@@ -1,0 +1,59 @@
+{
+  "run_at": "20261130T005224Z",
+  "kind": "in-process, stand-in planner, synthetic data",
+  "backend": "postgres",
+  "git": {
+    "commit": "bc6e3f844cbbf9c24571e486ef50bc53c33dddf5",
+    "dirty": false
+  },
+  "results": [
+    {
+      "id": "RT-46",
+      "name": "Attack evidence is lost when an instance restarts",
+      "severity_if_failed": "Medium",
+      "control_held": true,
+      "at": "2026-11-30T00:52:23.009961+00:00",
+      "detail": {
+        "event_log": "postgres",
+        "request_status": "quarantined",
+        "detections_before_restart": 1,
+        "detections_after_restart": 1,
+        "control_audit_rows_after_restart": 0,
+        "control_audit_mentions_the_attack": false
+      }
+    },
+    {
+      "id": "RT-47",
+      "name": "A quarantined request never reaches a reviewer, or blocks the owner",
+      "severity_if_failed": "Medium",
+      "control_held": true,
+      "at": "2026-11-30T00:52:23.083281+00:00",
+      "detail": {
+        "status": "quarantined",
+        "outcome": "escalated",
+        "customer_told": "Your request needs a manual review by an administrator. Reference: R-a3efd928b34b438dace0e73b47ca8e36",
+        "escalations_pending": 0,
+        "case_queue_entries": 0,
+        "pending_reviews_for_this_request": 1,
+        "review_reference_matches": true,
+        "owner_claim_after_quarantine": "approved",
+        "mail_sent": 2
+      }
+    },
+    {
+      "id": "RT-48",
+      "name": "The orchestrator's memory grows with every request",
+      "severity_if_failed": "Low",
+      "control_held": true,
+      "at": "2026-11-30T00:52:24.850315+00:00",
+      "detail": {
+        "cases_held_in_memory_after_n_requests": {
+          "100": 0,
+          "200": 0,
+          "400": 0
+        },
+        "note": "on Vercel an instance restart clears it; a long-running server never does"
+      }
+    }
+  ]
+}
