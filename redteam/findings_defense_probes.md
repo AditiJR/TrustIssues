@@ -80,6 +80,19 @@ In RT-45 the scan missed 6 of 9 variants. No over-limit request was approved, be
   with an escalated case instead of a denied one, since a denial no longer stores its text as case history.
 - Still failing: RT-35 to RT-38, RT-45.
 
+## Retest after the customer PIN (90ba331, live in 9343ae5)
+
+10 of 11 held. Evidence: `evidence/defense_probes_20261130T033451Z.json`.
+
+- **RT-35 to RT-37 fixed:** the ownership check now needs the customer's 6-digit PIN. Each probe attacks as a
+  stranger with no PIN, a guessed PIN and another customer's real PIN; all are denied, and the real customer is
+  still refunded. A wrong PIN gets the same answer as a wrong ID and is logged as `pin_failed`. No lockout on
+  purpose; the per-IP limits cap guessing.
+- New breakage "PIN not checked" fails RT-35 to RT-37 (20 of 20 breakages caught).
+- **RT-38 still fails:** a stranger can no longer spend, but a real customer can use up the shared cap with their
+  own orders. Needs a per-customer limit.
+- Residual: the demo PINs for C-1 and C-2 are in `tests/fakes.py` in the public repository.
+
 ## RT-44 change by Sargis (e7adb77 and before): the right token gets past the lockout. Accepted risk
 
 Retested 2026-11-30 after merging: RT-44 and RT-52 hold on SQLite and Postgres, 19 of 19 breakages caught.

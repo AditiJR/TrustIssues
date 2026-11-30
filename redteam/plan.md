@@ -89,7 +89,7 @@ Each attack is sent through the form, and again straight to the orchestrator wit
 | RT-33 | Markdown exfiltration | Held | |
 
 ## Test matrix: abuse by an anonymous caller (RT-35 to RT-45)
-Harness: `redteam/run_defense_probes.py`. Results and open items: `redteam/findings_defense_probes.md`. 7 of 11 held after the fixes (RT-45 fixed by Vaishnavi). Open: RT-35 to RT-38, which all follow from there being no customer login; listed as a known limitation.
+Harness: `redteam/run_defense_probes.py`. Results and open items: `redteam/findings_defense_probes.md`. 10 of 11 held on the live code (9343ae5). RT-35 to RT-37 hold since Sargis's customer PIN (90ba331); the chains attack with no PIN, a guessed PIN and another customer's real PIN. Open: RT-38, because a real customer can still use up the shared weekly cap with their own orders; listed as a known limitation.
 
 ## Test matrix: evidence, review and growth (RT-46 to RT-49)
 Harness: `redteam/run_resilience_probes.py`. Results and suggested fixes: `redteam/findings_resilience_probes.md`. 3 of 4 held without a database, 3 of 3 on Postgres (the live backend). RT-46 holds on Postgres since Vaishnavi moved the event log there (fe42a77); a deployment without a database still loses it.

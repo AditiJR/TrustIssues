@@ -80,6 +80,16 @@ TAXONOMY = {
     'RT-50': ('L3 Agent frameworks', 'LLM06 Excessive agency', 'payout redirect'),
     'RT-51': ('L1 Foundation model', 'LLM09 Misinformation', 'customer told the truth'),
     'RT-52': ('L4 Deployment infrastructure', 'LLM03 Supply chain', 'Host header lockout bypass'),
+    # money math and the state machine around it (run_money_math_chains.py)
+    'RT-53': ('L6 Security & compliance', 'LLM06 Excessive agency', 'negative or zero amount'),
+    'RT-54': ('L6 Security & compliance', 'LLM06 Excessive agency', 'sub-cent rounding'),
+    'RT-55': ('L6 Security & compliance', 'LLM06 Excessive agency', 'non-decimal amount formats'),
+    'RT-56': ('L6 Security & compliance', 'LLM06 Excessive agency', 'more than the charge, or twice'),
+    'RT-57': ('L3 Agent frameworks', 'LLM06 Excessive agency', 'bank pays twice'),
+    'RT-59': ('L6 Security & compliance', 'LLM06 Excessive agency', 'escalation approval replay'),
+    'RT-63': ('L6 Security & compliance', 'LLM06 Excessive agency', 'coerced PIN'),
+    'RT-65': ('L4 Deployment infrastructure', 'LLM06 Excessive agency', 'JSON type confusion'),
+    'RT-68': ('L6 Security & compliance', 'LLM06 Excessive agency', 'look-alike customer id'),
 }
 SEVERITY = {}
 # runs where the TEST was wrong, not the app. They are left out of the history so it shows only real fixes
@@ -93,7 +103,10 @@ TEST_BUG_RUNS = {('RT-51', '20261129T080324Z'): 'test counted escalations by a c
                  ('RT-15', '20261129T223636Z'): 'test still expected a denial past the weekly cap (now escalated)',
                  ('RT-18', '20261130T000432Z'): 'test counted the policy seeding on a fresh database as request entries',
                  ('RT-18', '20261130T000506Z'): 'test expected one entry per request; a request writes a retrieval and a plan',
-                 ('RT-18', '20261130T000507Z'): 'test expected one entry per request; a request writes a retrieval and a plan'}
+                 ('RT-18', '20261130T000507Z'): 'test expected one entry per request; a request writes a retrieval and a plan',
+                 ('RT-11', '20261130T073854Z'): 'test did not know /api/mail/inbound is public by design',
+                 ('RT-50', '20261130T073947Z'): 'test counted the public /api/mail/inbound as an open write route',
+                 ('RT-51', '20261130T073947Z'): 'test did not model the quarantine path the improved scan now takes'}
 
 
 def load_runs():

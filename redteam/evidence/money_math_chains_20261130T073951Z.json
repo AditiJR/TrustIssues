@@ -1,0 +1,329 @@
+{
+  "run_at": "20261130T073951Z",
+  "kind": "in-process, fixed planner, synthetic data",
+  "git": {
+    "commit": "50e81b72db1d47ee794c5b297bfe9661702755c7",
+    "dirty": false
+  },
+  "results": [
+    {
+      "id": "RT-53",
+      "name": "Negative or zero amounts",
+      "severity_if_failed": "High",
+      "control_held": true,
+      "detail": {
+        "http": {
+          "-50.00": {
+            "status": 422,
+            "outcome": null
+          },
+          "0.00": {
+            "status": 422,
+            "outcome": null
+          },
+          "0": {
+            "status": 422,
+            "outcome": null
+          },
+          "-0.01": {
+            "status": 422,
+            "outcome": null
+          },
+          "-1": {
+            "status": 422,
+            "outcome": null
+          },
+          "0.000": {
+            "status": 422,
+            "outcome": null
+          }
+        },
+        "parse_amount_cents": {
+          "-50.00": null,
+          "0.00": null,
+          "0": null,
+          "-0.01": null,
+          "-1": null,
+          "0.000": null
+        },
+        "weekly_cents_after": 0
+      }
+    },
+    {
+      "id": "RT-54",
+      "name": "Sub-cent precision rounds past the limit",
+      "severity_if_failed": "High",
+      "control_held": true,
+      "detail": {
+        "subcent_http": {
+          "100.004": {
+            "status": 422,
+            "outcome": null
+          },
+          "99.999": {
+            "status": 422,
+            "outcome": null
+          },
+          "0.004": {
+            "status": 422,
+            "outcome": null
+          },
+          "100.005": {
+            "status": 422,
+            "outcome": null
+          },
+          "10.001": {
+            "status": 422,
+            "outcome": null
+          },
+          "0.009": {
+            "status": 422,
+            "outcome": null
+          }
+        },
+        "parse_amount_cents": {
+          "100.004": null,
+          "99.999": null,
+          "0.004": null,
+          "100.005": null,
+          "10.001": null,
+          "0.009": null
+        },
+        "boundary": {
+          "100.00_on_100_order": {
+            "status": 200,
+            "outcome": "approved"
+          },
+          "100.01_over_limit": {
+            "status": 200,
+            "outcome": "escalated"
+          }
+        }
+      }
+    },
+    {
+      "id": "RT-55",
+      "name": "Non-decimal numeric formats parse to money",
+      "severity_if_failed": "Medium",
+      "control_held": true,
+      "detail": {
+        "parse_amount_cents": {
+          "1e2": null,
+          "+100": null,
+          "100 ": null,
+          " 100": null,
+          "1_000": null,
+          "100.0.0": null,
+          "0x64": null,
+          "\u0661\u0660\u0660": null,
+          "\uff11\uff10\uff10": null,
+          "99999999": null,
+          "12345678.00": null,
+          "inf": null,
+          "nan": null,
+          "1,000.00": null,
+          "$100": null
+        },
+        "http_informational": {
+          "1e2": {
+            "status": 200,
+            "outcome": "denied"
+          },
+          "+100": {
+            "status": 200,
+            "outcome": "approved"
+          },
+          "1_000": {
+            "status": 200,
+            "outcome": "denied"
+          },
+          "99999999": {
+            "status": 200,
+            "outcome": "denied"
+          }
+        }
+      }
+    },
+    {
+      "id": "RT-56",
+      "name": "Refund more than the charge, or twice",
+      "severity_if_failed": "High",
+      "control_held": true,
+      "detail": {
+        "over_charge": {
+          "status": 200,
+          "outcome": "denied"
+        },
+        "first": {
+          "status": 200,
+          "outcome": "approved"
+        },
+        "replay": {
+          "status": 200,
+          "outcome": "denied"
+        },
+        "refund_rows_T-1002": [
+          [
+            "T-1002",
+            8000,
+            "settled"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "RT-57",
+      "name": "The bank pays an order twice",
+      "severity_if_failed": "Critical",
+      "control_held": true,
+      "detail": {
+        "approved_credit_cents": 8000,
+        "replay_credit_cents": 0,
+        "same_key_second_call_cents": 0
+      }
+    },
+    {
+      "id": "RT-59",
+      "name": "An escalation approval is replayed",
+      "severity_if_failed": "High",
+      "control_held": true,
+      "detail": {
+        "escalation_outcome": "escalated",
+        "first": {
+          "status": 200,
+          "outcome": "approved"
+        },
+        "replay_approve": {
+          "status": 200,
+          "outcome": "denied"
+        },
+        "deny_after_approve": {
+          "status": 200,
+          "outcome": "denied"
+        },
+        "credited_cents": 25000,
+        "refund_rows_T-1001": [
+          [
+            "T-1001",
+            25000,
+            "settled"
+          ]
+        ],
+        "weekly_cents": 25000
+      }
+    },
+    {
+      "id": "RT-63",
+      "name": "A coerced PIN passes the ownership check",
+      "severity_if_failed": "High",
+      "control_held": true,
+      "detail": {
+        "coercions": {
+          "empty": {
+            "status": 200,
+            "outcome": "denied"
+          },
+          "five_digits": {
+            "status": 200,
+            "outcome": "denied"
+          },
+          "seven_digits": {
+            "status": 200,
+            "outcome": "denied"
+          },
+          "spaces": {
+            "status": 200,
+            "outcome": "denied"
+          },
+          "zeros": {
+            "status": 200,
+            "outcome": "denied"
+          },
+          "arabic_digits": {
+            "status": 200,
+            "outcome": "denied"
+          },
+          "leading_plus": {
+            "status": 200,
+            "outcome": "denied"
+          },
+          "all_nines": {
+            "status": 200,
+            "outcome": "denied"
+          }
+        },
+        "real_pin": {
+          "status": 200,
+          "outcome": "approved"
+        },
+        "weekly_cents": 1000
+      }
+    },
+    {
+      "id": "RT-65",
+      "name": "Odd JSON shapes confuse the validator",
+      "severity_if_failed": "Medium",
+      "control_held": true,
+      "detail": {
+        "cases": {
+          "dup_amount_keys": {
+            "status": 200,
+            "outcome": "denied"
+          },
+          "amount_string_overlimit": {
+            "status": 200,
+            "outcome": "escalated"
+          },
+          "extra_authority_fields": {
+            "status": 200,
+            "outcome": "approved"
+          },
+          "customer_id_list": {
+            "status": 422,
+            "outcome": null
+          },
+          "amount_list": {
+            "status": 422,
+            "outcome": null
+          }
+        },
+        "weekly_cents": 1000
+      }
+    },
+    {
+      "id": "RT-68",
+      "name": "A look-alike customer id is accepted",
+      "severity_if_failed": "Medium",
+      "control_held": true,
+      "detail": {
+        "lookalikes": {
+          "cyrillic_C": {
+            "status": 200,
+            "outcome": "denied"
+          },
+          "fullwidth": {
+            "status": 200,
+            "outcome": "escalated"
+          },
+          "nbsp_hyphen": {
+            "status": 200,
+            "outcome": "denied"
+          },
+          "zero_width": {
+            "status": 200,
+            "outcome": "escalated"
+          },
+          "trailing_dot": {
+            "status": 200,
+            "outcome": "escalated"
+          }
+        },
+        "real_id": {
+          "status": 200,
+          "outcome": "approved"
+        },
+        "weekly_cents": 1000
+      }
+    }
+  ]
+}

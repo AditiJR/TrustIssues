@@ -115,7 +115,9 @@ def rt11_agent_changes_its_own_authority():
     ok &= good
     attempts.append({'revoked_agent_restores_itself': res['body'].get('status'), 'held': good})
     # 3. every route that is not public must refuse an anonymous caller
-    public = {'/', '/api/refund-requests'}
+    # /api/mail/inbound is public by design (customers email support without logging in, Sargis's 3bde325). It is
+    # checked on its own in run_financial_chains (RT-50: it changes no money) and redteam/evidence/new_routes_*.
+    public = {'/', '/api/refund-requests', '/api/mail/inbound'}
     routes = []
     s = Service()
     s.kill()
