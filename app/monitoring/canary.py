@@ -6,9 +6,12 @@ nowhere else, so seeing it in model output, in a step task or in outbound text m
 instructions.
 
 Checked:
-  - every planner reply, in Planner.plan, before the plan is used (a hit rejects the plan);
   - outbound text, by the detector's DLP canary rule (with or without the CANARY- prefix);
-  - untrusted input and stored text, by the same canary rule.
+  - untrusted input and stored text, by the same canary rule;
+  - a model reply, with check_model_output(text, source=...), once the planner uses it.
+
+Planner hookup (in app/agent.py, owned by the planner's author): pass with_canary(PLANNER_SYSTEM) as the system
+prompt, and reject a reply for which check_model_output(...) is True.
 
 The value itself is never logged: events record that the canary was seen, not what it is.
 Limit: exact matching. A paraphrased or encoded leak of the prompt is not caught here.

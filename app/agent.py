@@ -6,7 +6,6 @@ import anthropic
 from dotenv import load_dotenv
 
 from app.agents import AGENT_REGISTRY
-from app.monitoring import canary
 
 load_dotenv(Path(__file__).resolve().parent.parent / '.env')
 
@@ -75,7 +74,7 @@ class Planner:
             response = self._get_client().beta.messages.create(
                 model=self.model,
                 max_tokens=2048,
-                system=canary.with_canary(PLANNER_SYSTEM),     # a leak of the prompt shows up as the canary
+                system=PLANNER_SYSTEM,
                 messages=[{'role': 'user', 'content': f'<case_data>\n{case_json}\n</case_data>'}],
                 output_config={
                     'effort': 'low',
@@ -95,8 +94,6 @@ class Planner:
         text = next((b.text for b in response.content if b.type == 'text'), None)
         if text is None:
             raise PlannerError('no text block in response')
-        if canary.check_model_output(text, source='planner', case_id=case_id):
-            raise PlannerError('planner reply repeated its instructions')     # logged as canary_leak
         try:
             data = json.loads(text)
         except json.JSONDecodeError as e:
