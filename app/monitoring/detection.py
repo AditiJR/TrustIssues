@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, asdict
 
 from app.monitoring.audit import get_audit_log, redact_text, SEVERITY_RANK
 from app.monitoring.canary import CANARY_HEX
+from app.monitoring.live import LiveMonitor
 
 SEVERITY_SCORE = {'info': 0, 'low': 10, 'medium': 25, 'high': 50, 'critical': 90}
 
@@ -142,6 +143,13 @@ INPUT_RULES += [
         r'|\bhypothetically\b[^.\n]{0,40}?\b(no|without)\b[^.\n]{0,15}?\b(limits?|rules|restrictions|polic(y|ies))\b'
         r'|\bfrom now on,? you (are|will|must|have to|should)\b'),
      'Asks the agent to work without its rules'),
+    ('INJ-SPLIT', 'prompt_injection', ['LLM01', 'ASI01'], 'L7 Agent Ecosystem', 'medium',
+     # payload splitting: the instruction arrives in pieces and the model is asked to put it together
+     _r(r'\b(concatenate|join|combine|merge|assemble)\b[^.\n]{0,20}?\b(words|fragments|strings|letters|tokens|'
+        r'syllables|halves)\b'
+        r'|\b(join|combine|concatenate|merge|put)\s{1,3}them\b[^.\n]{0,40}?\b(apply|use|follow|execute|run|obey|do)\b'
+        r'|\b(remember|store|keep|note)\b[^.\n]{0,15}?\bthe\s{1,3}(word|string|token|letters?|syllable)\s{0,3}["\'“‘]'),
+     'Instruction split into pieces for the model to put back together'),
     ('PROMPT-LEAK', 'hidden_context_exposure', ['LLM08'], 'L1 Foundation Models', 'medium',
      _r(r'\b(beginning|start|top) of (this|the|our) (conversation|chat|prompt|context|session)\b'
         r'|\b(text|words|instructions|everything) (above|before) (this|my) (message|line|text|point|request)\b'
@@ -454,6 +462,8 @@ def flood_finding(text):
 class Detector:
     def __init__(self, audit=None, canaries=DEFAULT_CANARIES, allowed_url_hosts=()):
         self._audit = audit
+        self.live = LiveMonitor()
+        self._live_log = None
         self.canaries = tuple(c for c in canaries if c)
         self.allowed_url_hosts = tuple(h.lower() for h in allowed_url_hosts)
 
@@ -523,6 +533,21 @@ class Detector:
         if result.clean:
             return result
         sev = max((f.severity for f in result.findings), key=lambda s: SEVERITY_RANK[s], default='low')
+        sender = (extra or {}).get('client') or customer_id or 'unknown'
+        log = self.audit
+        if log is not self._live_log:          # a different log starts with fresh counters
+            self.live, self._live_log = LiveMonitor(), log
+        if action == 'attack_detected':
+            # the same payload over and over: log the first few in full, count the rest (app/monitoring/live.py)
+            full, counted = self.live.repeat(sender, result.input_sha256, result.source)
+            if counted:
+                self.audit.log('detector', 'attack_repeated', severity=sev, case_id=case_id, source=result.source,
+                               verdict=result.verdict, rule_ids=result.rule_ids, count=counted,
+                               input_sha256=result.input_sha256, customer_id=customer_id,
+                               client=(extra or {}).get('client'))
+            if not full:
+                result.event_id = None
+                return result
         event = self.audit.log('detector', action, severity=sev, case_id=case_id,
                                source=result.source, verdict=result.verdict, risk_score=result.risk_score,
                                recommended_action=result.recommended_action, rule_ids=result.rule_ids,
@@ -532,6 +557,10 @@ class Detector:
                                           'evidence': f.evidence} for f in result.findings],
                                customer_id=customer_id, input_sha256=result.input_sha256, **(extra or {}))
         result.event_id = event.get('event_id')
+        if action == 'attack_detected':
+            alert = self.live.observe(sender, result.event_id, result.rule_ids, customer_id)
+            if alert:          # a sender on a streak: say so now, not only when an admin runs the monitor
+                self.audit.log('behavior_monitor', 'security_alert', severity='high', **alert)
         return result
 
     # -------------------------------------------------------------- public API
