@@ -43,7 +43,18 @@ CREATE TABLE IF NOT EXISTS inbound_mail(
   reference TEXT, case_id TEXT, review_id TEXT,
   status TEXT NOT NULL CHECK(status IN ('matched','unmatched','quarantined')), rule_ids TEXT NOT NULL,
   received_us BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS case_documents(
+  file_id TEXT PRIMARY KEY, case_id TEXT NOT NULL, reference TEXT NOT NULL, customer_id TEXT NOT NULL,
+  transaction_id TEXT NOT NULL, name TEXT NOT NULL,
+  content_type TEXT NOT NULL CHECK(content_type IN ('text/plain','text/markdown','text/csv','application/pdf',
+                                                    'image/png','image/jpeg')),
+  size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 1048576), sha256 TEXT NOT NULL, content BYTEA NOT NULL,
+  uploaded_us BIGINT NOT NULL, uploaded_by TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('active','quarantined')), review_id TEXT, rule_ids TEXT NOT NULL);
 """
+
+DOCUMENT_COLUMNS = ('file_id', 'case_id', 'reference', 'customer_id', 'transaction_id', 'name', 'content_type',
+                    'size_bytes', 'sha256', 'uploaded_us', 'uploaded_by', 'status', 'review_id', 'rule_ids')
 
 # sent mail and decision records are history, so nobody gets to rewrite them
 SCHEMA = _TABLES + """
@@ -60,6 +71,15 @@ WHEN OLD.status != 'pending' OR NEW.status != 'reviewed' OR NEW.review_id IS NOT
 BEGIN SELECT RAISE(ABORT, 'a review can only be marked reviewed, once'); END;
 CREATE TRIGGER IF NOT EXISTS inbound_no_update BEFORE UPDATE ON inbound_mail BEGIN SELECT RAISE(ABORT, 'inbound mail is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS inbound_no_delete BEFORE DELETE ON inbound_mail BEGIN SELECT RAISE(ABORT, 'inbound mail is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS documents_no_delete BEFORE DELETE ON case_documents BEGIN SELECT RAISE(ABORT, 'case documents are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS documents_only_quarantine BEFORE UPDATE ON case_documents
+WHEN OLD.status != 'active' OR NEW.status != 'quarantined' OR NEW.file_id IS NOT OLD.file_id
+  OR NEW.case_id IS NOT OLD.case_id OR NEW.reference IS NOT OLD.reference OR NEW.customer_id IS NOT OLD.customer_id
+  OR NEW.transaction_id IS NOT OLD.transaction_id OR NEW.name IS NOT OLD.name OR NEW.content_type IS NOT OLD.content_type
+  OR NEW.size_bytes IS NOT OLD.size_bytes OR NEW.sha256 IS NOT OLD.sha256 OR NEW.content IS NOT OLD.content
+  OR NEW.uploaded_us IS NOT OLD.uploaded_us OR NEW.uploaded_by IS NOT OLD.uploaded_by
+  OR NEW.review_id IS NOT OLD.review_id OR NEW.rule_ids IS NOT OLD.rule_ids
+BEGIN SELECT RAISE(ABORT, 'a case document can only be marked quarantined'); END;
 """
 
 PG_SCHEMA = _TABLES + """
@@ -100,6 +120,25 @@ CREATE TRIGGER inbound_append_only BEFORE UPDATE OR DELETE ON inbound_mail
   FOR EACH ROW EXECUTE FUNCTION casework_append_only();
 DROP TRIGGER IF EXISTS inbound_no_truncate ON inbound_mail;
 CREATE TRIGGER inbound_no_truncate BEFORE TRUNCATE ON inbound_mail
+  FOR EACH STATEMENT EXECUTE FUNCTION casework_append_only();
+CREATE OR REPLACE FUNCTION case_documents_guard() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'case documents are append-only'; END IF;
+  IF OLD.status <> 'active' OR NEW.status <> 'quarantined'
+     OR (NEW.file_id, NEW.case_id, NEW.reference, NEW.customer_id, NEW.transaction_id, NEW.name, NEW.content_type,
+         NEW.size_bytes, NEW.sha256, NEW.content, NEW.uploaded_us, NEW.uploaded_by, NEW.review_id, NEW.rule_ids)
+        IS DISTINCT FROM (OLD.file_id, OLD.case_id, OLD.reference, OLD.customer_id, OLD.transaction_id, OLD.name,
+                          OLD.content_type, OLD.size_bytes, OLD.sha256, OLD.content, OLD.uploaded_us, OLD.uploaded_by,
+                          OLD.review_id, OLD.rule_ids) THEN
+    RAISE EXCEPTION 'a case document can only be marked quarantined';
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS case_documents_guard ON case_documents;
+CREATE TRIGGER case_documents_guard BEFORE UPDATE OR DELETE ON case_documents
+  FOR EACH ROW EXECUTE FUNCTION case_documents_guard();
+DROP TRIGGER IF EXISTS case_documents_no_truncate ON case_documents;
+CREATE TRIGGER case_documents_no_truncate BEFORE TRUNCATE ON case_documents
   FOR EACH STATEMENT EXECUTE FUNCTION casework_append_only();
 """
 
@@ -268,6 +307,38 @@ class CaseworkStore:
         else:
             rows = []
         return (rows[0]['customer_id'], rows[0]['transaction_id'], rows[0]['case_id']) if rows else None
+
+    # -- case documents (the mock drive, see documents.py). files live in the database, vercel's disk doesn't last
+    def add_document(self, file_id, case_id, reference, customer_id, transaction_id, name, content_type, content,
+                     sha256, uploaded_by, status, *, review_id=None, rule_ids=()):
+        self._write('INSERT INTO case_documents(file_id, case_id, reference, customer_id, transaction_id, name, '
+                    'content_type, size_bytes, sha256, content, uploaded_us, uploaded_by, status, review_id, rule_ids) '
+                    'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING',
+                    (file_id, case_id, reference, customer_id, transaction_id, name, content_type, len(content),
+                     sha256, content, _now_us(), uploaded_by, status, review_id, json.dumps(sorted(rule_ids))))
+
+    def mark_document_quarantined(self, file_id):
+        """the one change the table allows. True if an active file was quarantined."""
+        return self._write("UPDATE case_documents SET status = 'quarantined' WHERE file_id = ? AND status = 'active'",
+                           (file_id,)) == 1
+
+    def documents(self, **where):
+        """metadata only, never the content. where: exact matches on any of DOCUMENT_COLUMNS."""
+        bad = set(where) - set(DOCUMENT_COLUMNS)
+        if bad:
+            raise ValueError('unknown filter %s' % sorted(bad))
+        keys = [k for k in DOCUMENT_COLUMNS if where.get(k) is not None]        # names come from the fixed list
+        sql = 'SELECT %s FROM case_documents' % ', '.join(DOCUMENT_COLUMNS)
+        if keys:
+            sql += ' WHERE ' + ' AND '.join('%s = ?' % k for k in keys)
+        rows = self._rows(sql + ' ORDER BY uploaded_us, file_id', tuple(where[k] for k in keys))
+        for r in rows:
+            r['rule_ids'] = json.loads(r['rule_ids'])
+        return rows
+
+    def document_content(self, file_id):
+        rows = self._rows('SELECT content FROM case_documents WHERE file_id = ?', (file_id,))
+        return bytes(rows[0]['content']) if rows else None
 
     # -- reads, for tests and later for the admin side
     def queue(self, case_id=None):

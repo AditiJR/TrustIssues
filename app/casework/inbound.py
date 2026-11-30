@@ -33,7 +33,7 @@ def find_reference(subject, body):
     return '%s-%s' % ('case' if prefix.lower() == 'case' else prefix.upper(), rest.lower())
 
 
-def _address_on_file(customer_id, transaction_id):
+def address_on_file(customer_id, transaction_id):
     """the customer's address, through the same ownership check and records path the email agent uses.
     None if the pair isn't owned or the agent is stopped. the scope is closed straight away, nothing else uses it"""
     scope, _ = gate.open_case(customer_id, transaction_id, actor='mail-intake')
@@ -53,7 +53,7 @@ def _match(sender, reference):
     if found is None:
         return None, 'unknown reference'
     customer_id, transaction_id, case_id = found
-    on_file = _address_on_file(customer_id, transaction_id)
+    on_file = address_on_file(customer_id, transaction_id)
     if not on_file or on_file.strip().lower() != sender.lower():
         return None, 'sender not on file'
     return case_id, None

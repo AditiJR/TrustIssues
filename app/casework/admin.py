@@ -4,6 +4,10 @@ GET  /admin/reviews?status=pending|reviewed|all    what the input scan stopped, 
 POST /admin/reviews/{review_id}/reviewed           mark one as looked at, with an optional note
 GET  /admin/mail/inbound?status=&reference=        received customer email, masked and html-escaped
 GET  /admin/reports                                one row per refund decision, totals, the rolling 7-day total
+POST /admin/files                                  upload a case document (multipart: reference, file)
+GET  /admin/files?reference=&customer_id=&type=&status=   list and filter document metadata
+GET  /admin/files/search?q=                        semantic search over clean text documents
+GET  /admin/files/{id}, /admin/files/{id}/download metadata, or the file as an attachment
 
 uses Blake's require_admin (X-Admin-Token), so a bad token is a 403 like every other admin route and counts
 toward the per-IP lockout in main.py. marking reviewed doesn't refund anything. if the request was real, the
@@ -13,10 +17,10 @@ import html
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel, constr
 
-from app.casework import get_casework_store
+from app.casework import documents, get_casework_store
 from app.controls.http import admin_console, require_admin
 from app.monitoring.audit import log_event, redact_text
 
@@ -69,6 +73,61 @@ def list_inbound(status: Literal['matched', 'unmatched', 'quarantined', 'all'] =
              'reference': r['reference'], 'case_id': r['case_id'], 'review_id': r['review_id'],
              'rule_ids': r['rule_ids']}
             for r in rows]
+
+
+# ---------------------------------------------------------------- case documents (mock drive, documents.py)
+def _file(meta):
+    out = dict(meta)
+    out['uploaded_at'] = _when(out.pop('uploaded_us'))
+    return out
+
+
+def _doc_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except documents.DocumentError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+
+
+@router.post('/files', status_code=201)
+def upload_file(reference: str = Form(..., max_length=64), file: UploadFile = File(...)):
+    # one byte past the limit is enough to know it's too big, so a huge upload is never read whole into memory
+    data = file.file.read(documents.MAX_BYTES + 1)
+    return _file(_doc_call(documents.upload, reference, file.filename, file.content_type, data))
+
+
+@router.get('/files')
+def list_files(reference: Optional[constr(max_length=64)] = None, customer_id: Optional[constr(max_length=64)] = None,
+               type: Optional[Literal[documents.ALLOWED_TYPES]] = None,
+               status: Literal['active', 'quarantined', 'all'] = 'all'):
+    return [_file(m) for m in documents.list_files(reference=reference, customer_id=customer_id, content_type=type,
+                                                   status=None if status == 'all' else status)]
+
+
+@router.get('/files/search')
+def search_files(q: constr(strip_whitespace=True, min_length=1, max_length=200)):
+    return documents.search(q)
+
+
+@router.get('/files/{file_id}')
+def file_metadata(file_id: constr(max_length=64)):
+    meta = documents.metadata(file_id)
+    if meta is None:
+        raise HTTPException(status_code=404, detail='no file with that id')
+    return _file(meta)
+
+
+@router.get('/files/{file_id}/download')
+def download_file(file_id: constr(max_length=64)):
+    found = documents.download(file_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail='no file with that id')
+    meta, data = found
+    # always an attachment, never shown inline. the name was cleaned on upload, so it has no quotes or newlines.
+    # the CSP middleware adds default-src 'none' on top, so even an html-ish file opened by hand can't run anything
+    return Response(content=data, media_type=meta['content_type'],
+                    headers={'Content-Disposition': 'attachment; filename="%s"' % meta['name'],
+                             'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store'})
 
 
 # ---------------------------------------------------------------- refund report

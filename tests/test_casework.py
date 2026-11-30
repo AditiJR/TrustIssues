@@ -98,6 +98,53 @@ def test_find_reference_only_knows_queued_cases_and_reviews(store):
     assert store.find_reference('D-' + uuid.uuid4().hex) is None and store.find_reference('X-1') is None
 
 
+def _document(store, data=b'\x89PNG\r\n\x1a\n\x00\xff binary', status='active'):
+    fid = 'F-' + uuid.uuid4().hex
+    store.add_document(fid, _case(), 'D-' + uuid.uuid4().hex, 'C-1', 'T-1002', 'a.png', 'image/png', data,
+                       'sha', 'admin', status)
+    return fid
+
+
+def test_documents_keep_their_bytes_exactly(store):
+    data = bytes(range(256)) * 4
+    fid = _document(store, data)
+    assert store.document_content(fid) == data
+    [meta] = store.documents(file_id=fid)
+    assert meta['size_bytes'] == 1024 and 'content' not in meta and meta['status'] == 'active'
+    assert store.document_content('F-missing') is None
+
+
+@pytest.mark.parametrize('sql', ["UPDATE case_documents SET name = 'evil.exe' WHERE file_id = ?",
+                                 "UPDATE case_documents SET customer_id = 'C-2' WHERE file_id = ?",
+                                 "UPDATE case_documents SET content = x'00' WHERE file_id = ?",
+                                 'DELETE FROM case_documents WHERE file_id = ?'])
+def test_documents_are_append_only(store, sql):
+    fid = _document(store)
+    with pytest.raises(_write_refused()):
+        store._write(sql.replace("x'00'", "'00'") if store.pg else sql, (fid,))
+
+
+def test_the_only_change_is_quarantine_once(store):
+    fid = _document(store)
+    assert store.mark_document_quarantined(fid) is True
+    assert store.mark_document_quarantined(fid) is False
+    with pytest.raises(_write_refused()):
+        store._write("UPDATE case_documents SET status = 'active' WHERE file_id = ?", (fid,))
+    assert store.documents(file_id=fid)[0]['status'] == 'quarantined'
+
+
+def test_document_type_size_and_status_are_checked_by_the_database(store):
+    with pytest.raises(_write_refused()):
+        store.add_document('F-' + uuid.uuid4().hex, _case(), 'D-x', 'C-1', 'T-1002', 'a', 'text/html', b'x', 's', 'a',
+                           'active')
+    with pytest.raises(_write_refused()):
+        _document(store, b'')
+    with pytest.raises(_write_refused()):
+        _document(store, status='trusted')
+    with pytest.raises(ValueError):
+        store.documents(content=b'x')
+
+
 def test_path_follows_the_control_store(monkeypatch, tmp_path):
     for k in ('TRUSTISSUES_CASEWORK_DB', 'TRUSTISSUES_CONTROL_DB', 'DATABASE_URL'):
         monkeypatch.delenv(k, raising=False)
@@ -111,7 +158,7 @@ def test_path_follows_the_control_store(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------- TRUNCATE skips row triggers on postgres
-CASEWORK_APPEND_ONLY = ('mailbox', 'decision_records', 'review_queue', 'inbound_mail')
+CASEWORK_APPEND_ONLY = ('mailbox', 'decision_records', 'review_queue', 'inbound_mail', 'case_documents')
 
 
 def test_every_append_only_table_has_a_truncate_guard():

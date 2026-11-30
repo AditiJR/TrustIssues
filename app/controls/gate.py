@@ -127,11 +127,20 @@ def is_revoked():
 def record_inbound_mail(mail_id, status, *, reference=None, case_id=None):
     """Audit row for one inbound customer email. Ids and the filing status only, never the sender or the text.
     Does nothing else: inbound mail never reaches a decision, an escalation or the kill switch."""
+    return _record_casework('inbound_mail', mail_id, 'mail-intake', status, reference, case_id)
+
+
+def record_document_upload(file_id, status, *, reference=None, case_id=None):
+    """Audit row for one uploaded case document. Ids and status only, never the file name or contents."""
+    return _record_casework('document_upload', file_id, 'admin', status, reference, case_id)
+
+
+def _record_casework(kind, record_id, actor, status, reference, case_id):
     c = _controls()
     body = {'status': clean_text(status, 20), 'reference': clean_text(reference, 60) if reference else None,
             'case_id': clean_text(case_id, 60) if case_id else None}
     with c['store'].lock:
-        return c['lc']._audit_or_fallback('inbound_mail', clean_text(mail_id, 60), 'mail-intake', body)
+        return c['lc']._audit_or_fallback(kind, clean_text(record_id, 60), actor, body)
 
 
 def hold_authority():
