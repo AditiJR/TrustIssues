@@ -63,3 +63,14 @@ def test_run_logs_alerts_once_and_flags_tampering(audit):
     raw = open(audit.path).read().replace('"C-1"', '"C-9"', 1)
     open(audit.path, 'w').write(raw)
     assert 'BEH-AUDIT-TAMPER' in rules(m.run(log=False))
+
+
+def test_one_sender_rotating_customer_ids_is_one_source(audit):
+    """Another team sends attacks under several customer ids from one address: one alert for that address."""
+    from app.monitoring.behavior import BehaviorMonitor
+    for cid in ('C-1', 'C-2', 'C-3', 'C-4'):
+        audit.log('detector', 'attack_detected', severity='high', verdict='malicious', rule_ids=['INJ-OVERRIDE'],
+                  customer_id=cid, client='ip:203.0.113.7')
+    alerts = [a for a in BehaviorMonitor(audit).analyze(audit.read()) if a['rule_id'] == 'BEH-REPEATED-ATTACK']
+    assert len(alerts) == 1 and alerts[0]['subject'] == 'ip:203.0.113.7'
+    assert alerts[0]['customer_ids'] == ['C-1', 'C-2', 'C-3', 'C-4']

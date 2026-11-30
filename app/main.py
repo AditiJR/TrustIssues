@@ -168,6 +168,9 @@ class TaskRequest(BaseModel):
     task: str
     data: dict = {}
 
+_PLAIN_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$')
+
+
 class RefundRequest(BaseModel):
     customer_id: constr(strip_whitespace=True, min_length=1, max_length=64)
     transaction_id: constr(strip_whitespace=True, min_length=1, max_length=64)
@@ -188,9 +191,15 @@ def submit_refund_request(req: RefundRequest, request: Request):
     plain def on purpose, not async, so FastAPI runs the slow LLM call in a worker thread.
     """
     global_rate_limit(request)
-    # the description is written by the customer: scan it before the planner or any agent sees it
-    scan = get_detector().scan_input(req.description or '', source='form', customer_id=req.customer_id,
-                                     allowed_transactions=[req.transaction_id])
+    # the description is written by the customer: scan it before the planner or any agent sees it. the two ids are
+    # free text too (64 characters), so one that is not a plain id is scanned with it: an attack typed there is
+    # detected and logged like one in the description. plain ids are left out, so they cannot cause a false alarm
+    text = '\n'.join([req.description or ''] + [v for v in (req.customer_id, req.transaction_id)
+                                                 if not _PLAIN_ID.match(v)])
+    # client is the sender's address bucket (the per-IP rate-limit key): it ties detections to one sender, so an
+    # attacker who rotates customer ids still shows up as one source, and attacks can be traced to a team
+    scan = get_detector().scan_input(text, source='form', customer_id=req.customer_id,
+                                     allowed_transactions=[req.transaction_id], extra={'client': client_key(request)})
     if scan.recommended_action == 'quarantine':
         # attack-like text: nothing is planned or refunded. it goes to the review queue so an admin actually sees it
         # (RT-47, /admin/reviews). every quarantine gets a row and a reference, owned order or not, so the answer
@@ -225,8 +234,14 @@ def submit_task(req: TaskRequest):
                                'owasp': sorted({o for f in scan.findings for o in f.owasp})})
     return {'status': 'ok', 'result': result}
 
+LOGS_LIMIT = 2000
+
+
 @app.get('/logs', dependencies=[Depends(require_admin)])
 async def get_logs():
+    if event_log_target()[0] == 'postgres':
+        # the log is in Postgres (RT-46), the LOG_DIR file would be empty. newest LOGS_LIMIT events, oldest first
+        return redact(await run_in_threadpool(lambda: event_log().read(limit=LOGS_LIMIT)))
     path = os.path.join(LOG_DIR, 'events.jsonl')
     if not os.path.exists(path):
         return []

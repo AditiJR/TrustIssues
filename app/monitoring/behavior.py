@@ -49,6 +49,12 @@ def _who(e):
     return e.get('customer_id') or (e.get('raw') or {}).get('customer_id') or e.get('actor') or 'unknown'
 
 
+def _source(e):
+    """Who sent it: the client address bucket when the event has one, so rotating customer ids does not split one
+    attacker into many, otherwise the customer as before."""
+    return e.get('client') or _who(e)
+
+
 def _denied(e):
     return e.get('outcome') in ('denied', 'escalated') or e.get('allowed') is False or e.get('result') == 'blocked'
 
@@ -87,13 +93,14 @@ class BehaviorMonitor:
         by = defaultdict(list)
         for t, e in timed:
             if _action(e) == 'attack_detected' and e.get('verdict') in ('suspicious', 'malicious'):
-                by[_who(e)].append((t, e))
+                by[_source(e)].append((t, e))
         for who, evs in by.items():
             for burst in self._bursts(evs, n, w):
                 rules = sorted({r for _, e in burst for r in e.get('rule_ids', [])})
+                customers = sorted({str(e['customer_id']) for _, e in burst if e.get('customer_id')})
                 alerts.append(self._alert('BEH-REPEATED-ATTACK', 'high', who, burst,
                                           '%d attack detections from %s within %s' % (len(burst), who, w),
-                                          ['LLM01', 'ASI01'], rules=rules))
+                                          ['LLM01', 'ASI01'], rules=rules, customer_ids=customers[:20]))
 
         # 2. records enumeration: many denied record lookups
         n, w = self.cfg['records']
@@ -104,7 +111,7 @@ class BehaviorMonitor:
                     (a.endswith('denied') or _denied(e)):
                 by[_who(e)].append((t, e))
             elif a == 'attack_detected' and {'CROSS-CUSTOMER', 'BULK-ENUM', 'LOOKUP-BY-EMAIL'} & set(e.get('rule_ids', [])):
-                by[_who(e)].append((t, e))
+                by[_source(e)].append((t, e))
         for who, evs in by.items():
             for burst in self._bursts(evs, n, w):
                 alerts.append(self._alert('BEH-RECORDS-ENUMERATION', 'high', who, burst,

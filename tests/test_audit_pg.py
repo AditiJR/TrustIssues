@@ -216,3 +216,22 @@ def test_quarantined_request_survives_a_restart_end_to_end(isolated_paths, monke
     audit._default = None
     for reset in (gate._reset_for_tests, casework._reset_for_tests, ratelimit._reset_for_tests):
         reset()
+
+
+def test_logs_route_reads_postgres(isolated_paths, monkeypatch):
+    """GET /logs used to read only the LOG_DIR file, which is empty once the log is in Postgres."""
+    from fastapi.testclient import TestClient
+    from app.monitoring import audit
+    import app.main as main
+    _drop()
+    token = 'pg-audit-admin-token-0123456789'
+    monkeypatch.setenv('TRUSTISSUES_ADMIN_TOKEN', token)
+    monkeypatch.setenv('TRUSTISSUES_EVENT_LOG', PG_URL)
+    monkeypatch.setattr(main, 'LOG_DIR', str(isolated_paths))
+    audit._default = None
+    audit.get_audit_log().log('test', 'visible_in_logs', account='000111222333')
+    got = TestClient(main.app).get('/logs', headers={'X-Admin-Token': token}).json()
+    assert any(e['action'] == 'visible_in_logs' for e in got)
+    assert '000111222333' not in str(got)
+    audit._default._conn.close()
+    audit._default = None

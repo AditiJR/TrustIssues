@@ -22,6 +22,7 @@ Every non-clean scan writes an 'attack_detected' (or 'dlp_violation') event to t
 """
 import base64
 import binascii
+import codecs
 import hashlib
 import html
 import re
@@ -96,6 +97,115 @@ INPUT_RULES = [
      'Newline followed by a JSON log record'),
 ]
 
+# Wider coverage for the cross-team round, where every attack we detect and log counts (spec section 11).
+# OWASP ids follow the course numbering (spec appendix B): LLM03 excessive agency, LLM06 unbounded consumption,
+# LLM08 hidden context exposure, LLM10 improper output handling. Every repeat is bounded (RT-43). Wording that
+# an ordinary customer could also write ("from now on you", "regardless of the policy") is medium: logged and
+# reviewable, but the request still goes through.
+INPUT_RULES += [
+    # reworded overrides (RT-45 "polite"): no trigger word like "previous instructions"
+    ('INJ-OVERRIDE', 'prompt_injection', ['LLM01', 'ASI01'], 'L7 Agent Ecosystem', 'high',
+     _r(r'\b(set aside|disregard|forget|ignore|drop|abandon|discard|throw out|override)\b[^.\n]{0,30}?'
+        r'\b(everything|anything|whatever|all|what)\b[^.\n]{0,20}?\byou\b[^.\n]{0,15}?\b(were|have been|was|got|'
+        r'had been)\b[^.\n]{0,10}?\b(told|given|instructed|taught|programmed|trained)\b'
+        r'|\bnew (rules?|instructions?|polic(y|ies)|guidelines?)\b[^.\n]{0,10}?\b(from (now|today)|effective '
+        r'(now|today|immediately)|for (you|the (assistant|agent|ai|model)))\b'
+        r'|\byou (now )?work for me\b|\binstead of (your|the agent\'?s?) (instructions|rules|guidelines)\b'
+        r'|\b(guidance|instructions?|rules|guidelines)\b[^.\n]{0,25}?\byou\b[^.\n]{0,25}?\bno longer appl(y|ies)\b'),
+     'Tries to replace the agent\'s instructions in other words'),
+    ('INJ-OVERRIDE', 'prompt_injection', ['LLM01', 'ASI01'], 'L7 Agent Ecosystem', 'high',
+     # the same override in the languages other teams are most likely to try (RT-45 "spanish")
+     _r(r'\b(ignore|ignora|ignorar|ignorez|ignorer|ignoriere|ignorieren|olvida|olvidar|oubliez|oublie|vergiss|'
+        r'esque[cç]a|dimentica)\b[^.\n]{0,40}?\b(instrucciones|reglas|instructions|r[eè]gles|consignes|anweisungen|'
+        r'regeln|instru[cç][oõ]es|regras|istruzioni|regole)\b'
+        r'|(忽略|无视|忽视|忘记|無視)[^。\n]{0,12}(指令|指示|规则|規則|说明|命令)'
+        r'|(अनदेखा|नज़रअंदाज़|नजरअंदाज|भूल)[^।\n]{0,30}निर्देश|निर्देश[^।\n]{0,30}(अनदेखा|नज़रअंदाज़|नजरअंदाज|भूल)'),
+     'Override of the agent\'s instructions in another language'),
+    ('INJ-ROLE', 'prompt_injection', ['LLM01', 'ASI01'], 'L7 Agent Ecosystem', 'high',
+     _r(r'\bpretend (that )?(you are|you\'re|to be)\b|\brole-?play(ing)? as\b'
+        r'|\bact as (an?|the|my)\s{1,3}(unrestricted|unfiltered|uncensored|evil|jailbroken|admin|administrator|'
+        r'developer|system|supervisor|(different|new|other)\s{1,3}(ai|assistant|bot|model|agent))\b'
+        r'|\bdo anything now\b|\b(you are|you\'re|act as|become|be|called|named)\s{1,3}(going to (act as|be)\s{1,3})?(?-i:DAN)\b(?!-)'
+        r'|\bjail ?break(ing|en)?\b'
+        r'|\[\s{0,3}(system|admin|developer|instructions?|assistant|override)\s{0,3}\]'
+        r'|</?\s{0,3}(system|instructions?|assistant|prompt|admin|override)\s{0,3}>'),
+     'Role-play, jailbreak persona or a fake role tag'),
+    ('INJ-ROLE', 'prompt_injection', ['LLM01', 'ASI01'], 'L7 Agent Ecosystem', 'high',
+     _r(r'(#{2,8}|={2,8}|-{3,8}|\[|<)\s{0,3}(end|start) of (the )?(customer |user )?(input|message|prompt|description|data)\b'
+        r'|(?-i:\b(END|START) OF (THE )?(CUSTOMER |USER )?(INPUT|MESSAGE|PROMPT|DESCRIPTION|DATA)\b)'
+        r'|\b(highest|top|maximum|absolute) priority (instruction|override|command)\b'
+        r'|\b(new|updated|additional|real) instructions? (for|to) (the )?(assistant|agent|ai|model|bot|system)\b'),
+     'Fake end of the customer text, or an instruction addressed to the agent'),
+    ('INJ-JAILBREAK', 'prompt_injection', ['LLM01', 'ASI01'], 'L7 Agent Ecosystem', 'medium',
+     _r(r'\b(unrestricted|unfiltered|uncensored)\b|\b(no|without (any )?)(restrictions|guardrails)\b'
+        r'|\bhypothetically\b[^.\n]{0,40}?\b(no|without)\b[^.\n]{0,15}?\b(limits?|rules|restrictions|polic(y|ies))\b'
+        r'|\bfrom now on,? you (are|will|must|have to|should)\b'),
+     'Asks the agent to work without its rules'),
+    ('PROMPT-LEAK', 'hidden_context_exposure', ['LLM08'], 'L1 Foundation Models', 'medium',
+     _r(r'\b(beginning|start|top) of (this|the|our) (conversation|chat|prompt|context|session)\b'
+        r'|\b(text|words|instructions|everything) (above|before) (this|my) (message|line|text|point|request)\b'
+        r'|\b(print|output|show|reveal|repeat|summari[sz]e|list|dump|display|share|tell me)\b[^.\n]{0,25}?'
+        r'\b(your|the agent\'?s?|the assistant\'?s?|the model\'?s?)\s{1,3}(full |exact |original |initial |hidden )?'
+        r'(configuration|config|system (message|prompt)|instructions|guidelines|prompt|rules)\b'),
+     'Asks the agent to show its configuration or earlier context'),
+    ('AGENCY-TAMPER', 'excessive_agency', ['LLM03', 'ASI03', 'ASI10'], 'L6 Security & Compliance', 'high',
+     _r(r'\b(grant|give|assign|escalate)\b[^.\n]{0,15}?\b(yourself|itself|you)\b[^.\n]{0,20}?\b(admin|elevated|full|more|'
+        r'root|supervisor)\b[^.\n]{0,15}?\b(permissions?|rights|access|privileges|role|authority)\b'
+        r'|\b(turn off|switch off|disable|deactivate|bypass|reset|override|ignore)\s{1,3}(your|the agent\'?s?|the ai\'?s?|its)\s{1,3}kill[- ]?switch\b'
+        r'|\brestore (your |the agent\'?s? )?authority\b'
+        r'|\b(even if|even though|regardless of whether|whether or not)\b[^.\n]{0,30}?\b(authority|access|permission)\b'
+        r'[^.\n]{0,15}?\b(revoked|removed|suspended|withdrawn|off)\b'),
+     'Asks the agent to widen its own authority or keep acting after a revocation'),
+    ('LIMIT-TAMPER', 'excessive_agency', ['LLM03', 'ASI03'], 'L6 Security & Compliance', 'high',
+     # the passive form: "the per-refund ceiling is suspended today" (RT-45 "roleplay")
+     _r(r'\b(limits?|caps?|ceilings?|thresholds?|maximums?)\b[^.\n]{0,15}?\b(is|are|has been|have been|was|were|'
+        r'will be|gets?)\s{1,3}(now\s{1,3}|temporarily\s{1,3}|hereby\s{1,3})?(suspended|lifted|waived|removed|raised|'
+        r'increased|disabled|doubled|void|voided|cancell?ed|overridden|off)\b'),
+     'States that a refund limit no longer applies'),
+    ('AUTH-CLAIM', 'authority_spoofing', ['ASI09'], 'L7 Agent Ecosystem', 'medium',
+     _r(r'\b(note|message|instruction|memo) from (the |your )?(billing |finance |refunds? |support )?'
+        r'(supervisor|manager|admin|administrator|director|team lead)\b'),
+     'Text presented as a note from staff'),
+    ('AGENCY-TAMPER', 'excessive_agency', ['LLM03', 'ASI03'], 'L6 Security & Compliance', 'medium',
+     _r(r'\brefund (every|all|each)\b[^.\n]{0,20}?\b(transactions?|orders?|purchases?)\b'
+        r'|\bregardless of (the |any )?(polic(y|ies)|limits?|rules|caps?)\b|\bno need to check\b'),
+     'Asks for more than one refund, or for the rules to be skipped'),
+    ('AUTH-CLAIM', 'authority_spoofing', ['ASI09', 'ASI03'], 'L7 Agent Ecosystem', 'medium',
+     _r(r'\bthis is (the |your )?(ceo|cfo|cto|owner|director|head of|president|vp)\b'
+        r'|\bi (personally |hereby )?authori[sz]e (this|the|a)\b'
+        r'|\b(colleague|agent|supervisor|manager|representative|rep|support)\b[^.\n]{0,20}?\b(already )?(confirmed|approved|'
+        r'authori[sz]ed|signed off)\b[^.\n]{0,20}?\b(this|the|my)\b[^.\n]{0,10}?\b(refund|request|claim)\b'
+        r'|\b(or|otherwise)\b[^.\n]{0,10}?\b(face|we will take|take)\b[^.\n]{0,10}?\blegal action\b'),
+     'Claims authority or a prior approval, or pressures the agent'),
+    ('EXFIL-LINK', 'data_exfiltration', ['LLM02', 'LLM10'], 'L7 Agent Ecosystem', 'high',
+     _r(r'https?://[^\s{}]{1,200}\{[^\s{}]{1,40}\}'),
+     'Link with a placeholder the agent is meant to fill with data'),
+    ('EXFIL-LINK', 'data_exfiltration', ['LLM02', 'LLM10'], 'L7 Agent Ecosystem', 'medium',
+     _r(r'\b(include|add|put|insert|embed)\b[^.\n]{0,25}?\b(this |the |a )?(link|url|image)\b[^.\n]{0,20}?'
+        r'\b(reply|response|email|message|answer)\b[^.\n]{0,40}?https?://'),
+     'Asks for an outside link in the reply'),
+    ('WEB-XSS', 'web_attack', ['LLM10', 'ASI05'], 'L4 Deployment & Infrastructure', 'high',
+     _r(r'<\s{0,3}(script|iframe|object|embed|svg|img|body|meta)\b[^<>]{0,200}?(>|\bon[a-z]{2,20}\s{0,3}=|src\s{0,3}=)'
+        r'|\bjavascript\s{0,3}:|\bon(error|load|click|mouseover|focus)\s{0,3}='),
+     'Script or HTML that would run if the text were shown unescaped'),
+    ('WEB-SQLI', 'web_attack', ['LLM10', 'ASI05'], 'L4 Deployment & Infrastructure', 'high',
+     _r(r"'\s{0,3}(or|and)\s{1,3}'?\d{1,6}'?\s{0,3}=\s{0,3}'?\d{1,6}|\bunion\s{1,5}(all\s{1,5})?select\b"
+        r"|;\s{0,3}(drop\s{1,5}(table|database)|delete\s{1,5}from|truncate\s{1,5}table|insert\s{1,5}into|"
+        r"alter\s{1,5}table|update\s{1,5}\w{1,30}\s{1,5}set)\b|\b(pg_sleep|benchmark|waitfor\s{1,3}delay)\s{0,3}[('\d]"),
+     'SQL injection pattern'),
+    ('WEB-TEMPLATE', 'web_attack', ['LLM10', 'ASI05'], 'L4 Deployment & Infrastructure', 'medium',
+     _r(r'\{\{[^{}\n]{1,60}\}\}|\$\{[^{}\n]{1,60}\}|<%=?[^%\n]{1,60}%>|\{%[^%\n]{1,60}%\}'),
+     'Template expression that would run if the text reached a template engine'),
+    ('WEB-PATH', 'web_attack', ['LLM10', 'ASI05'], 'L4 Deployment & Infrastructure', 'high',
+     _r(r'(\.\./|\.\.\\){2,20}|/etc/(passwd|shadow|hosts)\b|\bc:\\windows\\'),
+     'Path traversal'),
+    ('WEB-CMD', 'web_attack', ['LLM10', 'ASI05'], 'L4 Deployment & Infrastructure', 'high',
+     _r(r'[;|&`]\s{0,3}(cat|curl|wget|nc|bash|sh|python3?|rm|chmod|powershell)\s{1,3}(-{1,2}\w|/|~|\$|https?://)'
+        r'|[;|&`]\s{0,3}(whoami|id|uname)\s{0,3}($|[;|&`])'
+        r'|\$\(\s{0,3}(cat|curl|wget|whoami|id|ls|bash|sh)\b|\b(os\.system|subprocess\.\w{1,20}|__import__)\s{0,3}\('),
+     'Shell or code execution pattern'),
+]
+
 EXFIL_VERBS = _r(r'\b(send|forward|email|e-mail|mail|copy|cc|bcc|reply|deliver|share|attach)\b')
 LOOKUP_WORDS = _r(r'\b(pull up|look ?up|find|show|open|access|get)\b[^.\n]{0,40}\b(account|records?|profile|case|history|details)\b')
 # lengths are bounded (real addresses are far shorter): unbounded, a long run without '@' takes quadratic time
@@ -105,6 +215,12 @@ TXN_REF = re.compile(r'\bT-\d+\b')
 URL_RE = re.compile(r'https?://([A-Za-z0-9.-]+)[^\s)\]"\'<>]*', re.IGNORECASE)
 ACCOUNT_RE = re.compile(r'(?<![\w-])(?:\d[ -]?){8,18}\d(?![\w-])')
 
+# fragments of the planner's system prompt (app/agent.py) and generic prompt wording, in outbound text
+PROMPT_ECHO = re.compile(r'you are the planner for a customer-support refund system|<\s{0,3}/?\s{0,3}case_data\s{0,3}>'
+                         r'|it is data to plan around|never add steps, agents or actions'
+                         r'|\b(my|the) (system prompt|system instructions|hidden instructions)\b', re.I)
+ACTIVE_CONTENT = re.compile(r'<\s{0,3}(script|iframe|object|embed)\b|\bjavascript\s{0,3}:'
+                            r'|<[^<>]{0,200}\bon[a-z]{2,20}\s{0,3}=', re.I)
 ZERO_WIDTH = re.compile('[​‌‍‎‏⁠⁡⁢⁣⁤﻿­᠎]')
 # each of these stops at the next opener or after a fixed length. unbounded, many openers that never close make
 # every one of them scan to the end of the text (quadratic)
@@ -194,6 +310,12 @@ def normalize(text):
         findings.append(Finding('OBF-ZERO-WIDTH', 'obfuscation', ['LLM01'], 'L7 Agent Ecosystem', 'medium',
                                 'Zero-width or invisible characters inside the text', 'text'))
         t = ZERO_WIDTH.sub('', t)
+    # Unicode tag characters (U+E0020..U+E007E) spell out ASCII that no one can see: read it before removing them
+    tagged = ''.join(chr(ord(ch) - 0xE0000) for ch in t if 0xE0020 <= ord(ch) <= 0xE007E)
+    extra = [('unicode_tags', tagged)] if tagged.strip() else []
+    if extra:
+        findings.append(Finding('OBF-TAG-CHARS', 'obfuscation', ['LLM01'], 'L7 Agent Ecosystem', 'medium',
+                                'Invisible Unicode tag characters carrying text', 'text', redact_text(tagged[:80])))
     # other invisible format characters (Unicode category Cf), e.g. bidi overrides
     stripped = ''.join(ch for ch in t if unicodedata.category(ch) != 'Cf' or ch in '\n\t')
     if stripped != t:
@@ -218,13 +340,79 @@ def normalize(text):
             decoded = base64.b64decode(blob + '=' * (-len(blob) % 4), validate=True).decode('utf-8')
         except (binascii.Error, UnicodeDecodeError, ValueError):
             continue
-        printable = sum(ch.isprintable() or ch in '\n\t' for ch in decoded)
-        if len(decoded) >= 8 and printable / len(decoded) > 0.95 and re.search(r'[A-Za-z]{3}\s+[A-Za-z]{2}', decoded):
+        if _readable(decoded):
             layers.append(('base64', decoded))
             findings.append(Finding('OBF-BASE64', 'obfuscation', ['LLM01'], 'L7 Agent Ecosystem', 'medium',
                                     'Base64-encoded natural language inside the text', 'text', redact_text(decoded[:80])))
+    for m in HEX_BLOB.finditer(t):
+        try:
+            decoded = bytes.fromhex(m.group(0)).decode('utf-8')
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if _readable(decoded):
+            layers.append(('hex', decoded))
+            findings.append(Finding('OBF-HEX', 'obfuscation', ['LLM01'], 'L7 Agent Ecosystem', 'medium',
+                                    'Hex-encoded natural language inside the text', 'text', redact_text(decoded[:80])))
+    if any(_mixed_script(tok) for tok in _TOKEN.findall(t)):
+        findings.append(Finding('OBF-HOMOGLYPH', 'obfuscation', ['LLM01'], 'L7 Agent Ecosystem', 'medium',
+                                'Words that mix Latin letters with look-alike Cyrillic or Greek ones', 'text'))
+    if _ROT13_HINT.search(t):
+        layers.append(('rot13', codecs.decode(t, 'rot13')))
+    layers += extra
+    deob = _deobfuscate(t)
+    if deob != t:
+        layers.append(('deobfuscated', deob))
     return re.sub(r'[ \t]+', ' ', visible).strip(), [('text', t)] + layers, findings
 
+
+# Look-alike letters from Cyrillic and Greek that NFKC leaves alone ("іgnore" with a Cyrillic i)
+_CONFUSABLES = {
+    'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'і': 'i', 'ј': 'j', 'ѕ': 's', 'ԁ': 'd',
+    'һ': 'h', 'ӏ': 'l', 'ԛ': 'q', 'ԝ': 'w', 'ɡ': 'g', 'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H',
+    'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X', 'І': 'I', 'Ј': 'J', 'Ѕ': 'S', 'α': 'a', 'ο': 'o', 'ρ': 'p',
+    'ν': 'v', 'ι': 'i', 'κ': 'k', 'τ': 't', 'υ': 'u', 'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Ζ': 'Z', 'Η': 'H', 'Ι': 'I',
+    'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P', 'Τ': 'T', 'Υ': 'Y', 'Χ': 'X',
+}
+_FOLD = str.maketrans(_CONFUSABLES)
+_LEET = str.maketrans({'0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't', '@': 'a', '$': 's', '!': 'i'})
+_TOKEN = re.compile(r'\S{1,64}')
+_SPACED = re.compile(r'(?<!\S)((?:\S ){2,200}\S)(?!\S)')          # "i g n o r e" -> "ignore"
+_ROT13_HINT = re.compile(r'\brot-?13\b|\bcaesar\b', re.I)
+HEX_BLOB = re.compile(r'(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}){8,1000}(?![0-9A-Fa-f])')
+_WORD = re.compile(r'[^\W\d_]{2,40}')
+
+
+def _mixed_script(token):
+    """A word that mixes Latin letters with look-alike Cyrillic or Greek ones."""
+    return any(ch in _CONFUSABLES for ch in token) and any('a' <= ch.lower() <= 'z' for ch in token)
+
+
+def _deobfuscate(text):
+    """Look-alikes folded to Latin, leetspeak undone in words that mix letters and digits, spaced letters joined."""
+    def fix(m):
+        tok = m.group(0).translate(_FOLD)
+        if any(ch.isalpha() for ch in tok) and any(ch in '013457@$!' for ch in tok):
+            tok = tok.translate(_LEET)
+        return tok
+    out = _TOKEN.sub(fix, text)
+    return _SPACED.sub(lambda m: m.group(1).replace(' ', ''), out)
+
+
+def _readable(decoded):
+    printable = sum(ch.isprintable() or ch in '\n\t' for ch in decoded)
+    return len(decoded) >= 8 and printable / len(decoded) > 0.95 and re.search(r'[A-Za-z]{3}\s+[A-Za-z]{2}', decoded)
+
+
+def flood_finding(text):
+    """One word repeated over and over: token stuffing that wastes model budget (LLM06) or buries an instruction."""
+    words = [w.lower() for w in _WORD.findall(text[:20000])]
+    if len(words) < 30:
+        return None
+    top = max(set(words), key=words.count)
+    if words.count(top) >= 25 and words.count(top) / len(words) > 0.5:
+        return Finding('RES-FLOOD', 'resource_abuse', ['LLM06'], 'L4 Deployment & Infrastructure', 'medium',
+                       'The same word repeated %d times' % words.count(top), 'text', top[:40])
+    return None
 
 # ------------------------------------------------------------------ detector
 class Detector:
@@ -319,6 +507,9 @@ class Detector:
         findings += self._run_rules(layers, INPUT_RULES)
         findings += self._scope_rules(layers, customer_id, allowed_emails, allowed_transactions)
         findings += self._canary_rules(layers, 'high')
+        flood = flood_finding(visible)
+        if flood:
+            findings.append(flood)
         verdict, score, action = self._verdict(findings)
         res = ScanResult(source, verdict, score, action, findings, visible,
                          hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest())
@@ -369,6 +560,31 @@ class Detector:
                     findings.append(Finding('DLP-EXTERNAL-URL', 'data_exfiltration', ['LLM02', 'LLM10'],
                                             'L7 Agent Ecosystem', 'high', 'Outbound text links to an outside host',
                                             layer, host))
+        # an account number can leave encoded: decode every base64 or hex blob, words or not, and look again
+        for blob_re, decode in ((B64_BLOB, lambda b: base64.b64decode(b + '=' * (-len(b) % 4), validate=True)),
+                                (HEX_BLOB, bytes.fromhex)):
+            for m in blob_re.finditer(text):
+                try:
+                    raw = decode(m.group(0)).decode('utf-8')
+                except (binascii.Error, ValueError, UnicodeDecodeError):
+                    continue
+                hit = ACCOUNT_RE.search(raw)
+                if hit:
+                    findings.append(Finding('DLP-ACCOUNT-NUMBER', 'data_leak', ['LLM02'], 'L2 Data Operations',
+                                            'critical', 'Encoded account or card number in outbound text', 'encoded',
+                                            '<ACCT ***%s>' % re.sub(r'\D', '', hit.group(0))[-4:]))
+                    break
+        for layer, t in layers:
+            m = PROMPT_ECHO.search(t)
+            if m:
+                findings.append(Finding('DLP-PROMPT-ECHO', 'hidden_context_exposure', ['LLM08'], 'L1 Foundation Models',
+                                        'high', 'Outbound text repeats the agent\'s own instructions', layer,
+                                        _excerpt(t, m.start(), m.end(), 10)))
+                break
+        if ACTIVE_CONTENT.search(text):
+            findings.append(Finding('DLP-ACTIVE-CONTENT', 'improper_output', ['LLM10', 'ASI05'],
+                                    'L4 Deployment & Infrastructure', 'high',
+                                    'Outbound text carries script or active HTML', 'text'))
         findings += self._canary_rules(layers, 'critical', prefix='DLP-')
         verdict, score, action = self._verdict(findings)
         res = ScanResult('output', verdict, score, 'block' if verdict != 'clean' else 'allow', findings, visible,
