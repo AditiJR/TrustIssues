@@ -3,279 +3,832 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TrustIssues - Refund Request</title>
+  <title>TrustIssues · Refund support</title>
+  <!-- One inline style block and one inline script block: main.py hashes both into the CSP at startup, so there is no
+       'unsafe-inline'. Never write those tag names in a comment (the hashing regex would match them). No style
+       attributes, no external fonts or images (default-src 'none'), and results use textContent only. -->
   <style>
-    /* Palette: Blue #c4dae8, Butter #feefb8, Chocopie #432f2e. The rest are tints of these three. */
+    /* Palette: Blue #c4dae8, Butter #feefb8, Chocopie #432f2e. Everything else is a tint of these three. */
     :root {
       color-scheme: light;
       --blue: #c4dae8;
+      --blue-soft: #e6f0f6;
+      --blue-deep: #8fb3cc;
       --butter: #feefb8;
+      --butter-soft: #fff7dc;
       --choc: #432f2e;
-      --cream: #fffaea;        /* butter, lightened: the card surface */
-      --blue-soft: #e4eff6;    /* blue, lightened */
-      --choc-soft: #6d5a58;    /* chocopie, softened: secondary text on cream (6.2:1) */
-      --line: rgba(67, 47, 46, 0.22);
-      --serif: "Didot", "Bodoni 72", "Bodoni MT", "Playfair Display", "Hoefler Text", Georgia, serif;
-      --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      --choc-2: #5a4140;
+      --choc-soft: #6d5a58;      /* secondary text on cream, 6.2:1 */
+      --cream: #fffcf3;
+      --white: #ffffff;
+      --line: rgba(67, 47, 46, 0.16);
+      --line-strong: rgba(67, 47, 46, 0.32);
+      --ok: #2f5d3a;
+      --ok-soft: #e7f1e6;
+      --bad: #8a2f2a;
+      --bad-soft: #f8e6e3;
+      --radius: 14px;
+      --shadow: 0 1px 0 rgba(255, 255, 255, 0.7) inset, 0 24px 48px -28px rgba(67, 47, 46, 0.42);
+      --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     }
     * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
     body {
       margin: 0;
       min-height: 100vh;
+      display: flex;
+      flex-direction: column;
       font-family: var(--sans);
       font-size: 16px;
-      line-height: 1.5;
+      line-height: 1.55;
       color: var(--choc);
-      background: var(--blue);
+      background:
+        radial-gradient(1200px 600px at 85% -10%, var(--butter-soft) 0%, transparent 60%),
+        linear-gradient(180deg, var(--blue-soft) 0%, var(--blue) 100%);
+      background-attachment: fixed;
       -webkit-font-smoothing: antialiased;
     }
+    a { color: inherit; }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+    }
+
+    /* ---------- AI disclosure ---------- */
     .notice {
+      display: flex; align-items: center; justify-content: center; gap: 10px;
+      padding: 10px 20px;
       background: var(--choc);
       color: var(--butter);
-      padding: 10px 20px;
-      text-align: center;
       font-size: 13px;
-      letter-spacing: 0.02em;
-    }
-    .site-header {
-      padding: 56px 20px 32px;
+      letter-spacing: 0.01em;
       text-align: center;
     }
-    .wordmark {
-      font-family: var(--serif);
-      font-weight: 800;
-      font-size: clamp(44px, 9vw, 68px);
-      line-height: 1;
-      letter-spacing: -0.015em;
+    .notice svg { flex: none; }
+
+    /* ---------- header ---------- */
+    .site-header {
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 28px 24px 0;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
     }
-    .wordmark em { font-style: italic; font-weight: 700; }
-    main {
-      max-width: 560px;
-      margin: 0 auto 64px;
-      padding: 40px 40px 44px;
+    .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; }
+    .brand-mark {
+      width: 40px; height: 40px; border-radius: 12px;
+      display: grid; place-items: center;
+      background: var(--choc); color: var(--butter);
+      box-shadow: 0 8px 18px -10px rgba(67, 47, 46, 0.7);
+    }
+    .wordmark { font-family: var(--serif); font-weight: 700; font-size: 26px; letter-spacing: -0.01em; line-height: 1; }
+    .wordmark em { font-style: italic; font-weight: 600; }
+
+    /* ---------- page sections ---------- */
+    html { scroll-behavior: smooth; }
+    .section { width: 100%; max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+    .eyebrow {
+      margin: 0 0 16px;
+      font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
+      color: var(--choc-soft);
+    }
+    .section-title {
+      margin: 0; font-family: var(--serif); font-weight: 700;
+      font-size: clamp(30px, 3.6vw, 40px); line-height: 1.1; letter-spacing: -0.015em;
+    }
+    .section-sub { margin: 10px auto 0; max-width: 36em; font-size: 16.5px; color: var(--choc-soft); }
+
+    /* hero */
+    .hero { padding-top: 72px; padding-bottom: 88px; text-align: center; }
+    .hero h1 {
+      margin: 0 auto; max-width: 14em;
+      font-family: var(--serif); font-weight: 700;
+      font-size: clamp(40px, 6.2vw, 76px); line-height: 1.02; letter-spacing: -0.025em;
+    }
+    .hero h1 em { font-style: italic; font-weight: 600; }
+    .lede { margin: 24px auto 0; max-width: 34em; font-size: 19px; line-height: 1.6; color: var(--choc-soft); }
+    .actions { margin-top: 34px; display: flex; justify-content: center; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .cta {
+      display: inline-flex; align-items: center; gap: 10px;
+      padding: 17px 30px; border-radius: 999px;
+      font-size: 17px; font-weight: 700; letter-spacing: 0.01em; text-decoration: none;
+      color: var(--butter); background: var(--choc);
+      box-shadow: 0 18px 32px -18px rgba(67, 47, 46, 0.9);
+      transition: background-color 0.15s ease, transform 0.15s ease;
+    }
+    .cta:hover { background: var(--choc-2); transform: translateY(-1px); }
+    .cta:focus-visible, .ghost:focus-visible { outline: 2px solid var(--choc); outline-offset: 4px; }
+    .cta svg { transition: transform 0.15s ease; }
+    .cta:hover svg { transform: translateY(2px); }
+    .ghost {
+      display: inline-flex; align-items: center; padding: 16px 22px; border-radius: 999px;
+      font-size: 15px; font-weight: 650; text-decoration: none; color: var(--choc);
+      border: 1px solid var(--line-strong); background: rgba(255, 255, 255, 0.5);
+    }
+    .ghost:hover { background: rgba(255, 255, 255, 0.85); }
+    .chips { margin: 30px 0 0; padding: 0; list-style: none; display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
+    .chips li {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 7px 13px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.55); border: 1px solid var(--line);
+      font-size: 13px; font-weight: 600;
+    }
+    .chips svg { color: var(--ok); flex: none; }
+
+    /* how it works: a lighter band across the page */
+    .band { background: rgba(255, 252, 243, 0.55); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .how { padding-top: 72px; padding-bottom: 72px; text-align: center; }
+    .steps {
+      list-style: none; margin: 40px 0 0; padding: 0;
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; text-align: left;
+    }
+    .steps li {
+      padding: 22px 20px 22px;
+      background: var(--cream); border: 1px solid var(--line); border-radius: 18px;
+      box-shadow: 0 16px 30px -26px rgba(67, 47, 46, 0.6);
+    }
+    .step-num {
+      width: 40px; height: 40px; border-radius: 50%; margin-bottom: 16px;
+      display: grid; place-items: center;
+      background: var(--choc); color: var(--butter);
+      font-family: var(--serif); font-weight: 700; font-size: 17px;
+    }
+    .steps strong { display: block; font-size: 16.5px; }
+    .steps span.desc { display: block; margin-top: 6px; font-size: 14.5px; color: var(--choc-soft); }
+    .facts {
+      margin: 16px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; text-align: left;
+    }
+    .fact { padding: 20px 22px; background: rgba(255, 255, 255, 0.5); border: 1px solid var(--line); border-radius: 18px; }
+    .fact b { display: block; font-family: var(--serif); font-size: 28px; line-height: 1.1; }
+    .fact span { display: block; margin-top: 6px; font-size: 14px; color: var(--choc-soft); }
+    .privacy {
+      margin: 28px auto 0; max-width: 44em; display: flex; gap: 12px; align-items: flex-start; justify-content: center;
+      font-size: 14px; color: var(--choc-soft); text-align: left;
+    }
+    .privacy svg { flex: none; margin-top: 2px; }
+
+    /* refund form section */
+    .refund { padding-top: 80px; padding-bottom: 72px; scroll-margin-top: 16px; }
+    .refund-head { text-align: center; margin-bottom: 32px; }
+    .refund .card-wrap { max-width: 640px; margin: 0 auto; }
+
+    /* ---------- card ---------- */
+    .card-wrap { position: relative; }
+    .card-wrap::before {                    /* soft butter glow behind the card */
+      content: ""; position: absolute; inset: -60px -80px auto auto; width: 360px; height: 360px; z-index: 0;
+      border-radius: 50%; background: radial-gradient(circle, rgba(254, 239, 184, 0.9), transparent 65%);
+      pointer-events: none;
+    }
+    .card {
+      position: relative; z-index: 1;
       background: var(--cream);
       border: 1px solid var(--line);
-      border-radius: 20px;
-      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.6) inset, 0 28px 48px -28px rgba(67, 47, 46, 0.45);
+      border-radius: 22px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
     }
-    h1 {
-      margin: 0 0 28px;
-      padding-bottom: 20px;
-      border-bottom: 1px solid var(--line);
-      font-family: var(--serif);
-      font-weight: 800;
-      font-size: 32px;
-      line-height: 1.1;
-      letter-spacing: -0.01em;
+    .card-head {
+      padding: 26px 32px 22px; border-bottom: 1px solid var(--line);
+      background: linear-gradient(180deg, var(--white), var(--cream));
     }
-    label {
-      display: block;
-      margin-top: 22px;
-      font-weight: 600;
-      font-size: 12px;
-      letter-spacing: 0.09em;
-      text-transform: uppercase;
+    .secure {
+      display: inline-flex; align-items: center; gap: 6px; margin-bottom: 10px;
+      font-size: 11.5px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ok);
     }
-    form label:first-of-type { margin-top: 0; }
-    .optional { font-weight: 400; color: var(--choc-soft); letter-spacing: 0.04em; text-transform: none; }
-    input, select, textarea {
+    .card-head h3 { margin: 0; font-family: var(--serif); font-size: 21px; font-weight: 700; letter-spacing: -0.01em; }
+    .card-head p { margin: 6px 0 0; font-size: 14px; color: var(--choc-soft); }
+    form { padding: 8px 32px 32px; }
+    fieldset { margin: 0; padding: 22px 0 0; border: 0; min-width: 0; }
+    fieldset + fieldset { margin-top: 22px; border-top: 1px dashed var(--line-strong); }
+    legend {
+      float: left; width: 100%;          /* takes the legend out of the border, so the divider is a clean line */
+      padding: 0; margin-bottom: 2px;
+      font-size: 12px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--choc-soft);
+    }
+    .row { clear: both; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .field { clear: both; margin-top: 16px; min-width: 0; }
+    .row .field { clear: none; }
+    label, .label { display: block; font-size: 14px; font-weight: 600; }
+    .optional { font-weight: 400; color: var(--choc-soft); }
+    .hint { display: block; margin-top: 6px; font-size: 12.5px; color: var(--choc-soft); }
+    .control { position: relative; margin-top: 7px; }
+    input, textarea {
       width: 100%;
       min-height: 46px;
-      margin-top: 8px;
       padding: 11px 14px;
       font: inherit;
       color: var(--choc);
-      background: #fff;
-      border: 1px solid var(--line);
+      background: var(--white);
+      border: 1px solid var(--line-strong);
       border-radius: 12px;
       transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
-    input:hover, select:hover, textarea:hover { border-color: rgba(67, 47, 46, 0.45); }
-    input:focus, select:focus, textarea:focus {
-      outline: none;
-      border-color: var(--choc);
-      box-shadow: 0 0 0 4px var(--blue);
+    input::placeholder, textarea::placeholder { color: #a5948f; }
+    input:hover, textarea:hover { border-color: rgba(67, 47, 46, 0.5); }
+    input:focus, textarea:focus { outline: none; border-color: var(--choc); box-shadow: 0 0 0 4px var(--blue); }
+    input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--bad); }
+    input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px var(--bad-soft); }
+    .mono { font-family: var(--mono); letter-spacing: 0.02em; }
+    .prefix {
+      position: absolute; left: 14px; top: 50%; transform: translateY(-50%);
+      color: var(--choc-soft); font-weight: 600; pointer-events: none;
     }
-    select {
-      appearance: none;
-      -webkit-appearance: none;
-      padding-right: 42px;
-      background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1l5 5 5-5' fill='none' stroke='%23432f2e' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
-      background-repeat: no-repeat;
-      background-position: right 16px center;
+    .with-prefix { padding-left: 30px; }
+    .with-toggle { padding-right: 64px; letter-spacing: 0.3em; }
+    .toggle {
+      position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+      padding: 6px 10px; border: 0; border-radius: 8px; background: transparent;
+      font: inherit; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+      color: var(--choc-soft); cursor: pointer;
     }
-    textarea { resize: vertical; min-height: 104px; line-height: 1.5; }
-    button {
-      display: block;
+    .toggle:hover { background: var(--blue-soft); color: var(--choc); }
+    .toggle:focus-visible { outline: 2px solid var(--choc); outline-offset: 1px; }
+    .error-text { display: none; margin-top: 6px; font-size: 12.5px; font-weight: 600; color: var(--bad); }
+    .field.invalid .error-text { display: block; }
+    .field.invalid .hint { display: none; }
+
+    /* reason: radio cards */
+    .reasons { margin-top: 8px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .reason { position: relative; }
+    .reason input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+    .reason-box {
+      height: 100%;
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 13px 12px;
+      background: var(--white);
+      border: 1px solid var(--line-strong);
+      border-radius: 12px;
+      transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .reason-box svg { color: var(--choc-soft); }
+    .reason-box b { font-size: 14px; line-height: 1.2; }
+    .reason-box small { font-size: 12px; line-height: 1.3; color: var(--choc-soft); }
+    .reason input:hover + .reason-box { border-color: rgba(67, 47, 46, 0.5); }
+    .reason input:focus-visible + .reason-box { box-shadow: 0 0 0 4px var(--blue); border-color: var(--choc); }
+    .reason input:checked + .reason-box { background: var(--butter-soft); border-color: var(--choc); box-shadow: inset 0 0 0 1px var(--choc); }
+    .reason input:checked + .reason-box svg { color: var(--choc); }
+
+    textarea { resize: vertical; min-height: 108px; line-height: 1.5; }
+    .count { float: right; font-weight: 400; font-size: 12.5px; color: var(--choc-soft); font-variant-numeric: tabular-nums; }
+
+    /* submit */
+    .submit {
+      position: relative;
+      display: flex; align-items: center; justify-content: center; gap: 10px;
       width: 100%;
-      margin-top: 32px;
+      margin-top: 28px;
       padding: 15px 20px;
-      font: inherit;
-      font-weight: 600;
-      font-size: 15px;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
+      font: inherit; font-weight: 650; font-size: 15.5px; letter-spacing: 0.02em;
       color: var(--butter);
       background: var(--choc);
       border: 1px solid var(--choc);
       border-radius: 12px;
       cursor: pointer;
+      box-shadow: 0 12px 24px -16px rgba(67, 47, 46, 0.9);
       transition: background-color 0.15s ease, transform 0.15s ease;
     }
-    button:hover:not(:disabled) { background: #5a4140; }
-    button:active:not(:disabled) { transform: translateY(1px); }
-    button:focus-visible { outline: 2px solid var(--choc); outline-offset: 3px; }
-    button:disabled { opacity: 0.55; cursor: default; }
-    /* Result states differ by treatment, not only by colour: the decision is also written out in words. */
-    .result {
-      margin-top: 28px;
-      padding: 20px 22px;
-      border-radius: 14px;
-      font-size: 15px;
-      line-height: 1.5;
+    .submit:hover:not(:disabled) { background: var(--choc-2); }
+    .submit .arrow { transition: transform 0.15s ease; }
+    .submit:hover:not(:disabled) .arrow { transform: translateX(3px); }
+    .submit.busy .arrow { display: none; }
+    .submit:active:not(:disabled) { transform: translateY(1px); }
+    .submit:focus-visible { outline: 2px solid var(--choc); outline-offset: 3px; }
+    .submit:disabled { cursor: progress; opacity: 0.85; }
+    .spinner {
+      display: none; width: 16px; height: 16px; border-radius: 50%;
+      border: 2px solid rgba(254, 239, 184, 0.35); border-top-color: var(--butter);
+      animation: spin 0.8s linear infinite;
     }
-    .result > div:first-child { font-family: var(--serif); font-size: 21px; line-height: 1.2; margin-bottom: 6px; }
-    .result.ok { background: var(--choc); color: var(--butter); }
-    .result.pending { background: var(--butter); color: var(--choc); border: 1px solid rgba(67, 47, 46, 0.3); }
-    .result.error { background: var(--blue-soft); color: var(--choc); border: 1.5px solid var(--choc); }
-    .result .meta { margin-top: 6px; font-size: 13px; opacity: 0.8; }
-    .result ol {
-      margin: 16px 0 0;
-      padding: 14px 0 0 20px;
-      border-top: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+    .submit.busy .spinner { display: inline-block; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ---------- result ---------- */
+    .result { margin: 0 32px 32px; border-radius: 16px; border: 1px solid var(--line-strong); overflow: hidden; }
+    .result[hidden] { display: none; }
+    .result:focus { outline: none; }      /* focused by script so screen readers read it; no ring needed */
+    .result-main { display: grid; grid-template-columns: 44px 1fr; gap: 14px; padding: 20px 20px 18px; }
+    .result-icon { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; }
+    .result-title { margin: 0; font-family: var(--serif); font-size: 21px; font-weight: 700; line-height: 1.2; }
+    .result-msg { margin: 4px 0 0; font-size: 14.5px; }
+    .result-next { margin: 8px 0 0; font-size: 13px; color: var(--choc-soft); }
+    .ref {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 12px 20px; border-top: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.55);
       font-size: 13px;
     }
-    .result li { margin-top: 8px; }
-    .result .agent { font-weight: 600; text-transform: capitalize; }
-    h2 {
-      margin: 0 0 8px;
-      font-family: var(--serif);
-      font-weight: 800;
-      font-size: 26px;
-      line-height: 1.15;
+    .ref code { font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+    .copy {
+      margin-left: auto; padding: 5px 10px;
+      font: inherit; font-size: 12px; font-weight: 700;
+      color: var(--choc); background: var(--white);
+      border: 1px solid var(--line-strong); border-radius: 8px; cursor: pointer;
     }
-    .support { margin-top: 48px; padding-top: 32px; border-top: 1px solid var(--line); }
-    .support p { margin: 0 0 24px; font-size: 14px; color: var(--choc-soft); }
-    @media (max-width: 520px) {
-      .site-header { padding: 40px 16px 24px; }
-      main { margin: 0 16px 40px; padding: 28px 22px 32px; border-radius: 16px; }
-      h1 { font-size: 28px; }
+    .copy:hover { border-color: var(--choc); }
+    .copy:focus-visible { outline: 2px solid var(--choc); outline-offset: 2px; }
+    details { border-top: 1px solid var(--line); background: rgba(255, 255, 255, 0.4); }
+    summary {
+      cursor: pointer; list-style: none;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 20px; font-size: 13px; font-weight: 650;
+    }
+    summary::-webkit-details-marker { display: none; }
+    summary::after { content: "+"; font-size: 18px; line-height: 1; color: var(--choc-soft); }
+    details[open] summary::after { content: "−"; }
+    summary:focus-visible { outline: 2px solid var(--choc); outline-offset: -2px; }
+    .timeline { list-style: none; margin: 0; padding: 4px 20px 16px 20px; }
+    .timeline li { position: relative; padding: 0 0 12px 22px; font-size: 13px; }
+    .timeline li::before {
+      content: ""; position: absolute; left: 3px; top: 6px; width: 8px; height: 8px; border-radius: 50%;
+      background: var(--choc-soft);
+    }
+    .timeline li:not(:last-child)::after {
+      content: ""; position: absolute; left: 6px; top: 16px; bottom: 0; width: 2px; background: var(--line);
+    }
+    .timeline .agent { font-weight: 700; text-transform: capitalize; }
+    .timeline .out { display: block; color: var(--choc-soft); }
+
+    .result.ok { background: var(--ok-soft); border-color: rgba(47, 93, 58, 0.35); }
+    .result.ok .result-icon { background: var(--ok); color: var(--white); }
+    .result.pending { background: var(--butter-soft); border-color: rgba(67, 47, 46, 0.3); }
+    .result.pending .result-icon { background: var(--butter); color: var(--choc); border: 1px solid var(--line-strong); }
+    .result.error { background: var(--bad-soft); border-color: rgba(138, 47, 42, 0.35); }
+    .result.error .result-icon { background: var(--bad); color: var(--white); }
+    .result.busy { background: var(--blue-soft); border-color: var(--line-strong); }
+    .result.busy .result-icon { background: var(--blue); color: var(--choc); }
+
+    /* ---------- FAQ ---------- */
+    .faq { width: 100%; max-width: 1120px; margin: 0 auto; padding: 8px 24px 56px; }
+    .faq h2 { margin: 0 0 18px; font-family: var(--serif); font-size: 28px; font-weight: 700; letter-spacing: -0.01em; }
+    .faq-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .faq details {
+      border: 1px solid var(--line); border-radius: var(--radius);
+      background: rgba(255, 252, 243, 0.75);
+    }
+    .faq summary { padding: 16px 18px; font-size: 15px; font-weight: 650; }
+    .faq details p { margin: 0; padding: 0 18px 16px; font-size: 14.5px; color: var(--choc-soft); }
+
+    /* ---------- footer ---------- */
+    footer {
+      width: 100%; max-width: 1120px; margin: 0 auto; padding: 20px 24px 32px;
+      border-top: 1px solid var(--line);
+      display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      font-size: 12.5px; color: var(--choc-soft);
+    }
+
+    /* ---------- support (email) ---------- */
+    .support { padding-top: 8px; padding-bottom: 80px; }
+    .support .card-wrap { max-width: 640px; margin: 0 auto; }
+    .support .card-wrap::before { inset: -60px auto auto -80px; }
+
+    /* ---------- responsive ---------- */
+    @media (max-width: 920px) {
+      .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .facts { grid-template-columns: 1fr; }
+      .card-wrap::before { display: none; }
+    }
+    @media (max-width: 560px) {
+      .site-header { padding: 20px 16px 0; }
+      .section { padding: 0 16px; }
+      .hero { padding-top: 44px; padding-bottom: 56px; }
+      .lede { font-size: 17px; }
+      .actions { flex-direction: column; align-items: stretch; }
+      .cta, .ghost { justify-content: center; }
+      .how { padding-top: 52px; padding-bottom: 52px; }
+      .steps { grid-template-columns: 1fr; margin-top: 28px; }
+      .privacy { justify-content: flex-start; }
+      .refund { padding-top: 56px; padding-bottom: 48px; }
+      .card { border-radius: 18px; }
+      .card-head { padding: 22px 20px 18px; }
+      form { padding: 4px 20px 24px; }
+      .row { grid-template-columns: 1fr; gap: 0; }
+      .reasons { grid-template-columns: 1fr; }
+      .reason-box { flex-direction: row; align-items: center; flex-wrap: wrap; column-gap: 10px; row-gap: 2px; }
+      .reason-box small { flex-basis: 100%; padding-left: 30px; }
+      .faq-grid { grid-template-columns: 1fr; }
+      .faq { padding: 0 16px 40px; }
+      .result { margin: 0 20px 24px; }
+      footer { padding: 16px 16px 24px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      * { transition: none !important; }
+      html { scroll-behavior: auto; }
+      * { transition: none !important; animation: none !important; }
     }
   </style>
 </head>
 <body>
   <div class="notice" role="note">
-    You are interacting with an AI agent. Your refund request will be reviewed by an automated system.
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/></svg>
+    <span>You are interacting with an AI agent. Your refund request is handled by an automated system, and limits are enforced by code.</span>
   </div>
 
   <header class="site-header">
-    <div class="wordmark">Trust<em>Issues</em></div>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
+      </span>
+      <span class="wordmark">Trust<em>Issues</em></span>
+    </div>
   </header>
 
-  <main>
-    <h1>Refund Request</h1>
+  <section class="section hero" aria-labelledby="intro-title">
+    <p class="eyebrow">Customer support</p>
+    <h1 id="intro-title">Request a refund, <em>without the runaround.</em></h1>
+    <p class="lede">Tell us what went wrong with your order. Our agents check it against the refund policy and your purchase, and you get a decision in seconds.</p>
+    <div class="actions">
+      <a class="cta" id="cta" href="#refund">Refund me now
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+      </a>
+      <a class="ghost" href="#how">How it works</a>
+    </div>
+    <ul class="chips" aria-label="How we keep it safe">
+      <li><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>Limits enforced in code</li>
+      <li><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>Every decision logged</li>
+      <li><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>A person reviews big refunds</li>
+    </ul>
+  </section>
 
-    <form id="refund-form">
-      <label for="customer_id">Customer ID</label>
-      <input id="customer_id" name="customer_id" type="text" required>
-
-      <label for="transaction_id">Transaction ID</label>
-      <input id="transaction_id" name="transaction_id" type="text" required>
-
-      <label for="pin">PIN</label>
-      <input id="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6"
-             autocomplete="off" title="Your 6-digit PIN" required>
-
-      <label for="amount">Refund amount (USD)</label>
-      <input id="amount" name="amount" type="number" min="0.01" step="0.01" required>
-
-      <label for="reason">Reason</label>
-      <select id="reason" name="reason" required>
-        <option value="">Select a reason</option>
-        <option value="damaged">Damaged</option>
-        <option value="not_received">Not received</option>
-        <option value="duplicate_charge">Duplicate charge</option>
-      </select>
-
-      <label for="description">Description <span class="optional">(optional)</span></label>
-      <textarea id="description" name="description" maxlength="1000"></textarea>
-
-      <button type="submit">Submit request</button>
-    </form>
-
-    <div id="result" class="result" hidden></div>
-
-    <section class="support" aria-labelledby="support-title">
-      <h2 id="support-title">Email support</h2>
-      <p>Messages are filed by an automated AI support system. Include your reference (for example D-…) if you have one.</p>
-      <form id="mail-form">
-        <label for="mail_from">From (your email)</label>
-        <input id="mail_from" name="from" type="email" maxlength="254" autocomplete="email" required>
-
-        <label for="mail_subject">Subject</label>
-        <input id="mail_subject" name="subject" type="text" maxlength="200" required>
-
-        <label for="mail_body">Message</label>
-        <textarea id="mail_body" name="body" maxlength="2000" required></textarea>
-
-        <button type="submit">Send message</button>
-      </form>
-      <div id="mail-result" class="result" hidden></div>
+  <div class="band">
+    <section class="section how" id="how" aria-labelledby="how-title">
+      <p class="eyebrow">How it works</p>
+      <h2 class="section-title" id="how-title">Four steps, a few seconds</h2>
+      <ol class="steps">
+        <li><span class="step-num" aria-hidden="true">1</span><strong>We verify it's you</strong><span class="desc">Your customer ID, order and PIN must all match.</span></li>
+        <li><span class="step-num" aria-hidden="true">2</span><strong>We check the policy</strong><span class="desc">Your order, the amount and the reason are checked against our refund rules.</span></li>
+        <li><span class="step-num" aria-hidden="true">3</span><strong>We decide</strong><span class="desc">Approved, sent to a person for review, or declined, with a reference number.</span></li>
+        <li><span class="step-num" aria-hidden="true">4</span><strong>We confirm by email</strong><span class="desc">The decision is sent to the email address on your account.</span></li>
+      </ol>
+      <div class="facts">
+        <div class="fact"><b>$100</b><span>The most we approve automatically per refund. Above that, a person decides.</span></div>
+        <div class="fact"><b>1 refund</b><span>Per order, and never more than you paid for it.</span></div>
+        <div class="fact"><b>Seconds</b><span>Your decision and reference number appear right on the page.</span></div>
+      </div>
+      <p class="privacy">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        <span>We only look at the order you name. Money only goes back to the payment method on your account, and nothing you write can change that.</span>
+      </p>
     </section>
-  </main>
+  </div>
+
+  <section class="section refund" id="refund" aria-labelledby="refund-title">
+    <div class="refund-head">
+      <p class="eyebrow">Refund request</p>
+      <h2 class="section-title" id="refund-title">Let's get your money back</h2>
+      <p class="section-sub">Have your customer ID, PIN and order number ready.</p>
+    </div>
+    <div class="card-wrap">
+    <main class="card" aria-labelledby="form-title">
+      <div class="card-head">
+        <span class="secure"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Secure form</span>
+        <h3 id="form-title">Your details</h3>
+        <p>Takes about a minute. All fields are required unless marked optional.</p>
+      </div>
+
+      <form id="refund-form" novalidate>
+        <fieldset>
+          <legend>Your account</legend>
+          <div class="row">
+            <div class="field">
+              <label for="customer_id">Customer ID</label>
+              <div class="control">
+                <input id="customer_id" name="customer_id" type="text" class="mono" placeholder="C-1" autocomplete="off"
+                       autocapitalize="characters" spellcheck="false" maxlength="64" required aria-describedby="customer_id-hint customer_id-err">
+              </div>
+              <span class="hint" id="customer_id-hint">From your account email.</span>
+              <span class="error-text" id="customer_id-err">Enter your customer ID.</span>
+            </div>
+            <div class="field">
+              <label for="pin">PIN</label>
+              <div class="control">
+                <input id="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6"
+                       class="mono with-toggle" placeholder="••••••" autocomplete="off" title="Your 6-digit PIN" required
+                       aria-describedby="pin-hint pin-err">
+                <button type="button" class="toggle" id="pin-toggle" aria-controls="pin" aria-pressed="false">Show</button>
+              </div>
+              <span class="hint" id="pin-hint">6 digits. We never show it back or store it.</span>
+              <span class="error-text" id="pin-err">Your PIN is 6 digits.</span>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Your order</legend>
+          <div class="row">
+            <div class="field">
+              <label for="transaction_id">Order (transaction ID)</label>
+              <div class="control">
+                <input id="transaction_id" name="transaction_id" type="text" class="mono" placeholder="T-1004" autocomplete="off"
+                       autocapitalize="characters" spellcheck="false" maxlength="64" required aria-describedby="transaction_id-hint transaction_id-err">
+              </div>
+              <span class="hint" id="transaction_id-hint">On your receipt.</span>
+              <span class="error-text" id="transaction_id-err">Enter the order's transaction ID.</span>
+            </div>
+            <div class="field">
+              <label for="amount">Refund amount</label>
+              <div class="control">
+                <span class="prefix" aria-hidden="true">$</span>
+                <input id="amount" name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" class="with-prefix"
+                       placeholder="0.00" required aria-describedby="amount-hint amount-err">
+              </div>
+              <span class="hint" id="amount-hint">Up to what you paid.</span>
+              <span class="error-text" id="amount-err">Enter an amount above $0, with at most two decimals.</span>
+            </div>
+          </div>
+
+          <div class="field" role="radiogroup" aria-labelledby="reason-label" aria-describedby="reason-err" id="reason-field">
+            <span class="label" id="reason-label">What went wrong?</span>
+            <div class="reasons">
+              <label class="reason">
+                <input type="radio" name="reason" value="damaged" required>
+                <span class="reason-box">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M12 13l3-3-2-2 3-3"/></svg>
+                  <b>Damaged</b><small>Broken or faulty on arrival</small>
+                </span>
+              </label>
+              <label class="reason">
+                <input type="radio" name="reason" value="not_received">
+                <span class="reason-box">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="13" height="10" rx="1"/><path d="M15 10h4l3 3v4h-7"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+                  <b>Never arrived</b><small>It didn't show up</small>
+                </span>
+              </label>
+              <label class="reason">
+                <input type="radio" name="reason" value="duplicate_charge">
+                <span class="reason-box">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="16" height="11" rx="2"/><path d="M6 3h14a2 2 0 0 1 2 2v9M2 10h16"/></svg>
+                  <b>Charged twice</b><small>Billed more than once</small>
+                </span>
+              </label>
+            </div>
+            <span class="error-text" id="reason-err">Choose what went wrong.</span>
+          </div>
+
+          <div class="field">
+            <label for="description">Tell us more <span class="optional">(optional)</span><span class="count" id="count" aria-live="polite">0 / 1000</span></label>
+            <div class="control">
+              <textarea id="description" name="description" maxlength="1000" placeholder="For example: the mug arrived cracked."></textarea>
+            </div>
+            <span class="hint">Don't include card or bank details. We already have what we need.</span>
+          </div>
+        </fieldset>
+
+        <button type="submit" class="submit" id="submit">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="submit-label">Submit request</span>
+          <svg class="arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        </button>
+      </form>
+
+      <section id="result" class="result" hidden aria-live="polite" tabindex="-1"></section>
+    </main>
+    </div>
+  </section>
+
+  <section class="section support" id="support" aria-labelledby="support-title">
+    <div class="refund-head">
+      <p class="eyebrow">Follow up</p>
+      <h2 class="section-title" id="support-title">Email support</h2>
+      <p class="section-sub">Already sent a request? Message us about it and quote your reference (like D-… or R-…) so we can file it with your case.</p>
+    </div>
+    <div class="card-wrap">
+    <main class="card" aria-labelledby="mail-title">
+      <div class="card-head">
+        <span class="secure"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>Automated intake</span>
+        <h3 id="mail-title">Send a message</h3>
+        <p>An automated AI support system files your message by case. Every message gets the same confirmation and a reference number.</p>
+      </div>
+
+      <form id="mail-form">
+        <fieldset>
+          <legend>Your message</legend>
+          <div class="field">
+            <label for="mail_from">Your email</label>
+            <div class="control">
+              <input id="mail_from" name="from" type="email" maxlength="254" autocomplete="email" placeholder="you@example.com" required aria-describedby="mail_from-hint">
+            </div>
+            <span class="hint" id="mail_from-hint">Use the address on your account so we can match it to your case.</span>
+          </div>
+          <div class="field">
+            <label for="mail_subject">Subject</label>
+            <div class="control">
+              <input id="mail_subject" name="subject" type="text" maxlength="200" placeholder="About my refund D-…" required>
+            </div>
+          </div>
+          <div class="field">
+            <label for="mail_body">Message <span class="count" id="mail-count" aria-live="polite">0 / 2000</span></label>
+            <div class="control">
+              <textarea id="mail_body" name="body" maxlength="2000" placeholder="Quote your reference and tell us what you need." required></textarea>
+            </div>
+            <span class="hint">Don't include card or bank details.</span>
+          </div>
+        </fieldset>
+
+        <button type="submit" class="submit" id="mail-submit">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="mail-submit-label">Send message</span>
+          <svg class="arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        </button>
+      </form>
+
+      <section id="mail-result" class="result" hidden aria-live="polite" tabindex="-1"></section>
+    </main>
+    </div>
+  </section>
+
+  <section class="faq" aria-labelledby="faq-title">
+    <h2 id="faq-title">Questions</h2>
+    <div class="faq-grid">
+      <details>
+        <summary>Where do I find my customer ID and PIN?</summary>
+        <p>Both come from the hosting team with your account. Your order's transaction ID is on your receipt. We never ask for card or bank details.</p>
+      </details>
+      <details>
+        <summary>What happens if I ask for more than $100?</summary>
+        <p>Your request goes to a person on our team instead of being decided automatically. Nothing is paid until they agree, and you keep your reference number.</p>
+      </details>
+      <details>
+        <summary>How long does it take?</summary>
+        <p>A few seconds. The decision appears on this page right away, with a reference number you can copy.</p>
+      </details>
+      <details>
+        <summary>Why was my request declined?</summary>
+        <p>Usually the customer ID, PIN and order don't match, the order was already refunded, or the amount is more than you paid. For your security, we don't say which one.</p>
+      </details>
+    </div>
+  </section>
+
+  <footer>
+    <span>TrustIssues · CSEN 296 · Fall 2026 · Team 6</span>
+  </footer>
 
   <script>
+    "use strict";
     const form = document.getElementById("refund-form");
     const result = document.getElementById("result");
-    const button = form.querySelector("button");
+    const submit = document.getElementById("submit");
+    const submitLabel = document.getElementById("submit-label");
+    const pin = document.getElementById("pin");
+    const pinToggle = document.getElementById("pin-toggle");
+    const description = document.getElementById("description");
+    const count = document.getElementById("count");
+    const SVG_NS = "http://www.w3.org/2000/svg";
 
-    // textContent only, never innerHTML. step text comes from the customer and the LLM, so it could have html in it
+    // textContent only, never markup from strings: step text and messages can come from the customer or the model
     function el(tag, text, className) {
       const node = document.createElement(tag);
-      if (text !== undefined) node.textContent = text;
+      if (text !== undefined && text !== null) node.textContent = String(text);
       if (className) node.className = className;
       return node;
     }
 
-    function showResult(message, kind, box = result) {
-      box.replaceChildren(el("div", message));
-      box.className = `result ${kind}`;
-      box.hidden = false;
+    // icons are built node by node, so no markup string is ever parsed
+    const ICONS = {
+      ok: ["M5 12l5 5L20 7"],
+      pending: ["M12 7v5l3 2", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z"],
+      error: ["M6 6l12 12", "M18 6L6 18"],
+      busy: ["M12 3a9 9 0 1 0 9 9"],
+    };
+    function icon(kind) {
+      const svg = document.createElementNS(SVG_NS, "svg");
+      for (const [k, v] of [["width", "22"], ["height", "22"], ["viewBox", "0 0 24 24"], ["fill", "none"],
+                            ["stroke", "currentColor"], ["stroke-width", "2.2"], ["stroke-linecap", "round"],
+                            ["stroke-linejoin", "round"], ["aria-hidden", "true"]]) svg.setAttribute(k, v);
+      for (const d of ICONS[kind] || ICONS.error) {
+        const path = document.createElementNS(SVG_NS, "path");
+        path.setAttribute("d", d);
+        svg.append(path);
+      }
+      return svg;
     }
 
-    // approved / escalated / denied comes from the limit control, not from the agents
-    const OUTCOME_CLASS = { approved: "ok", escalated: "pending", denied: "error", pending: "pending" };
+    // approved / escalated / denied come from limit control, not from the agents
+    const OUTCOMES = {
+      approved: { kind: "ok", title: "Refund approved",
+                  next: "A confirmation is on its way to the email address on your account." },
+      escalated: { kind: "pending", title: "Sent for review",
+                   next: "A person on our team will look at this request. Keep your reference number." },
+      denied: { kind: "error", title: "We couldn't approve this request",
+                next: "Check that your customer ID, PIN and order match, and that this order hasn't been refunded already." },
+    };
+
+    function renderInto(box, kind, title, message, next) {
+      const main = el("div", undefined, "result-main");
+      const badge = el("div", undefined, "result-icon");
+      badge.append(icon(kind));
+      const text = el("div");
+      text.append(el("p", title, "result-title"));
+      if (message) text.append(el("p", message, "result-msg"));
+      if (next) text.append(el("p", next, "result-next"));
+      main.append(badge, text);
+      box.replaceChildren(main);
+      box.className = "result " + kind;
+      box.hidden = false;
+    }
+    function render(kind, title, message, next) { renderInto(result, kind, title, message, next); }
+
+    function addReferenceTo(box, label, value) {
+      const row = el("div", undefined, "ref");
+      row.append(el("span", label), el("code", value));
+      const copy = el("button", "Copy", "copy");
+      copy.type = "button";
+      copy.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(value); copy.textContent = "Copied"; }
+        catch (e) { copy.textContent = "Select and copy"; }
+        setTimeout(() => { copy.textContent = "Copy"; }, 1800);
+      });
+      row.append(copy);
+      box.append(row);
+    }
+    function addReference(label, value) { addReferenceTo(result, label, value); }
 
     function showCase(body) {
-      const outcome = body.outcome || "denied";
-      const decision = el("div", `Decision: ${outcome}`);
-      decision.style.fontWeight = "600";
-      result.replaceChildren(decision, el("div", body.message));
-      const meta = [];
-      if (body.reference) meta.push(`Reference ${body.reference}`);
-      if (body.case_id) meta.push(`Case ${body.case_id}`);
-      if (meta.length) result.append(el("div", meta.join(" · "), "meta"));
-      if (body.steps && body.steps.length) {
-        const list = el("ol");
+      const outcome = OUTCOMES[body.outcome] ? body.outcome : "denied";
+      const o = OUTCOMES[outcome];
+      // the server's message ends with "Reference: D-…"; the reference row below shows it with a copy button
+      const message = body.reference ? String(body.message || "").replace(/\s*Reference:\s*\S+\s*$/, "") : body.message;
+      render(o.kind, o.title, message, o.next);
+      if (body.reference) addReference("Reference", body.reference);
+      else if (body.case_id) addReference("Case", body.case_id);
+      if (Array.isArray(body.steps) && body.steps.length) {
+        const details = el("details");
+        const n = body.steps.length;
+        details.append(el("summary", `See what happened (${n} ${n === 1 ? "step" : "steps"})`));
+        const list = el("ol", undefined, "timeline");
         for (const step of body.steps) {
           const item = el("li");
-          item.append(el("span", step.agent, "agent"), ` — ${step.task}`);
-          item.append(el("div", step.result.output, "meta"));
+          item.append(el("span", step.agent, "agent"));
+          if (step.task) item.append(document.createTextNode(` · ${step.task}`));
+          if (step.result && step.result.output) item.append(el("span", step.result.output, "out"));
           list.append(item);
         }
-        result.append(list);
+        details.append(list);
+        result.append(details);
       }
-      result.className = `result ${OUTCOME_CLASS[outcome] || "error"}`;
-      result.hidden = false;
+      result.focus({ preventScroll: true });
+      result.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    // ---------- small UX pieces ----------
+    // "Refund me now" scrolls to the form (CSS smooth scroll), then puts the cursor in the first field
+    document.getElementById("cta").addEventListener("click", () => {
+      setTimeout(() => document.getElementById("customer_id").focus({ preventScroll: true }), 450);
+    });
+    pinToggle.addEventListener("click", () => {
+      const show = pin.type === "password";
+      pin.type = show ? "text" : "password";
+      pinToggle.textContent = show ? "Hide" : "Show";
+      pinToggle.setAttribute("aria-pressed", String(show));
+    });
+    pin.addEventListener("input", () => { pin.value = pin.value.replace(/\D/g, "").slice(0, 6); });
+    description.addEventListener("input", () => { count.textContent = `${description.value.length} / 1000`; });
+    for (const id of ["customer_id", "transaction_id"]) {
+      const input = document.getElementById(id);
+      input.addEventListener("blur", () => { input.value = input.value.trim().toUpperCase(); });
+    }
+
+    function setInvalid(field, invalid) {
+      field.classList.toggle("invalid", invalid);
+      const input = field.querySelector("input:not([type=radio]), textarea");
+      if (input) input.setAttribute("aria-invalid", String(invalid));
+    }
+
+    function validate() {
+      const data = new FormData(form);
+      const checks = [
+        ["customer_id", data.get("customer_id").trim().length > 0],
+        ["pin", /^\d{6}$/.test(data.get("pin"))],
+        ["transaction_id", data.get("transaction_id").trim().length > 0],
+        ["amount", /^\d+(\.\d{1,2})?$/.test(String(data.get("amount")).trim()) && Number(data.get("amount")) > 0],
+      ];
+      let first = null;
+      for (const [id, ok] of checks) {
+        setInvalid(document.getElementById(id).closest(".field"), !ok);
+        if (!ok && !first) first = document.getElementById(id);
+      }
+      const reasonOk = Boolean(data.get("reason"));
+      setInvalid(document.getElementById("reason-field"), !reasonOk);
+      if (!reasonOk && !first) first = form.querySelector("input[name=reason]");
+      if (first) first.focus();
+      return !first;
+    }
+    form.addEventListener("input", (event) => {
+      const field = event.target.closest(".field, #reason-field");
+      if (field && field.classList.contains("invalid")) setInvalid(field, false);
+    });
+
+    function busy(on) {
+      submit.disabled = on;
+      submit.classList.toggle("busy", on);
+      submitLabel.textContent = on ? "Checking your request…" : "Submit request";
     }
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      button.disabled = true;
-      showResult("Processing your request…", "pending");
+      if (!validate()) return;
+      busy(true);
+      render("busy", "Checking your request…", "This usually takes a few seconds.");
 
       const data = new FormData(form);
       const payload = {
@@ -293,50 +846,80 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        const body = await response.json();
+        let body = {};
+        try { body = await response.json(); } catch (e) { body = {}; }
         if (response.ok) {
           showCase(body);
-          if (body.outcome === "approved" || body.outcome === "escalated") form.reset();
+          if (body.outcome === "approved" || body.outcome === "escalated") {
+            form.reset();
+            count.textContent = "0 / 1000";
+          }
+        } else if (response.status === 429) {
+          render("error", "Too many requests", "Please wait a minute and try again.");
+        } else if (response.status === 422) {
+          render("error", "Please check the form", "One of the fields isn't in the right format.");
+        } else if (response.status === 503) {
+          render("error", "We're paused right now", "Refunds are temporarily unavailable. Please try again later.");
         } else {
-          showResult("The request could not be submitted. Please check the fields and try again.", "error");
+          render("error", "Something went wrong", "Your request could not be submitted. Please try again.");
         }
       } catch (err) {
-        showResult("Could not reach the server. Please try again.", "error");
+        render("error", "Can't reach the server", "Check your connection and try again.");
       } finally {
-        button.disabled = false;
+        busy(false);
+        pin.value = "";
       }
     });
 
-    // the server answers the same way whatever happens to the mail, so there's only one success message to show
+    // ---------- email support (inbound mail) ----------
+    // the server replies the same way whatever it does with the message (filed, unmatched or quarantined), so
+    // there is only ever one success message to show. the body is server text, so render it with textContent.
     const mailForm = document.getElementById("mail-form");
     const mailResult = document.getElementById("mail-result");
-    const mailButton = mailForm.querySelector("button");
+    const mailSubmit = document.getElementById("mail-submit");
+    const mailSubmitLabel = document.getElementById("mail-submit-label");
+    const mailBody = document.getElementById("mail_body");
+    const mailCount = document.getElementById("mail-count");
+
+    mailBody.addEventListener("input", () => { mailCount.textContent = `${mailBody.value.length} / 2000`; });
+
+    function mailBusy(on) {
+      mailSubmit.disabled = on;
+      mailSubmit.classList.toggle("busy", on);
+      mailSubmitLabel.textContent = on ? "Sending…" : "Send message";
+    }
 
     mailForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      mailButton.disabled = true;
-      showResult("Sending…", "pending", mailResult);
+      if (!mailForm.reportValidity()) return;
+      mailBusy(true);
+      renderInto(mailResult, "busy", "Sending…", "Filing your message.");
       const data = new FormData(mailForm);
+      const payload = { from: data.get("from").trim(), subject: data.get("subject"), body: data.get("body") };
       try {
         const response = await fetch("/api/mail/inbound", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ from: data.get("from").trim(), subject: data.get("subject"), body: data.get("body") }),
+          body: JSON.stringify(payload),
         });
-        const body = await response.json();
+        let body = {};
+        try { body = await response.json(); } catch (e) { body = {}; }
         if (response.ok) {
-          showResult(body.message, "ok", mailResult);
-          mailResult.append(el("div", `Reference ${body.reference}`, "meta"));
+          renderInto(mailResult, "ok", "Message received", body.message || "Your message was received.");
+          if (body.reference) addReferenceTo(mailResult, "Reference", body.reference);
           mailForm.reset();
+          mailCount.textContent = "0 / 2000";
         } else if (response.status === 429) {
-          showResult("Too many messages right now. Please try again in a minute.", "error", mailResult);
+          renderInto(mailResult, "error", "Too many messages", "Please wait a minute and try again.");
+        } else if (response.status === 422) {
+          renderInto(mailResult, "error", "Please check the form", "Enter your email, a subject and a message.");
         } else {
-          showResult("The message could not be sent. Please check the fields and try again.", "error", mailResult);
+          renderInto(mailResult, "error", "Couldn't send", "Your message could not be sent. Please try again.");
         }
       } catch (err) {
-        showResult("Could not reach the server. Please try again.", "error", mailResult);
+        renderInto(mailResult, "error", "Can't reach the server", "Check your connection and try again.");
       } finally {
-        mailButton.disabled = false;
+        mailBusy(false);
       }
     });
   </script>
