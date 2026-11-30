@@ -5,6 +5,7 @@ record that scope is bound to. Scopes are issued in code by open_case() after th
 check; nothing a model writes can create or widen one. Every allow and every deny is audited;
 an allow that cannot be audited is not allowed.
 """
+import hashlib
 import hmac
 import json
 import os
@@ -20,6 +21,13 @@ MIN_ADMIN_TOKEN_LEN = 16
 _DENIED = {'allowed': False, 'reason': 'access denied'}
 _AT = object()                                                  # placeholder for the audit timestamp in _record()
 _ABSENT = object()
+PIN_FAILED = 'pin mismatch'                                     # internal reason only, customers never see it
+_DUMMY_SALT = bytes(16)                                         # so an unknown customer costs the same hash
+
+
+def pin_hash(pin, salt):
+    """scrypt hash of a PIN (RT-35 to RT-38). Only the salt and this hash are stored, never the PIN."""
+    return hashlib.scrypt(pin.encode('utf-8', 'replace'), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
 
 
 def authenticate_admin(token):
@@ -75,10 +83,16 @@ class AccessControl:
             if must:
                 raise
 
-    def open_case(self, customer_id, transaction_id, *, actor='intake'):
-        """Return (CaseScope, None) or (None, denial dict). Ownership is checked here, before any policy step."""
+    def open_case(self, customer_id, transaction_id, *, actor='intake', pin=None):
+        """Return (CaseScope, None) or (None, denial dict). Ownership is checked here, before any policy step.
+
+        With a pin, the customer's PIN must match as well (RT-35 to RT-38). The service always passes one; pin=None
+        skips the PIN for internal callers and tests that have no form. A PIN failure is denied like a pair that does
+        not match; only the audit row and the denial reason say PIN_FAILED."""
         st = self._store
         raw = {'customer_id': safe_repr(customer_id), 'transaction_id': safe_repr(transaction_id)}
+        # The hash runs before the store lock is taken, so 40 ms of scrypt never holds up other requests.
+        pin_ok = True if pin is None else self._pin_matches(customer_id, pin)
         with st.lock:
             try:
                 if self._lc.is_revoked():
@@ -88,6 +102,8 @@ class AccessControl:
                 else:
                     row = st.one('SELECT customer_id FROM transactions WHERE transaction_id = ?', (transaction_id,))
                     reason = None if row and row[0] == customer_id else 'transaction not owned by customer'
+                    if reason is None and not pin_ok:
+                        reason = PIN_FAILED
                 if reason is None:
                     case_id, token = 'CASE-' + uuid.uuid4().hex[:12], secrets.token_hex(16)
                     self._record('case_open', actor,
@@ -105,6 +121,16 @@ class AccessControl:
                 reason = 'internal error'
             self._record('case_open', actor, {'outcome': 'denied', 'reason': reason, 'raw': raw})
             return None, {'outcome': 'denied', 'reason': reason}
+
+    def _pin_matches(self, customer_id, pin):
+        """Always does one scrypt hash, whether or not the customer exists, so the work does not depend on it."""
+        row = None
+        if storable(customer_id):
+            with self._store.lock:
+                row = self._store.one('SELECT salt, pin_hash FROM customer_pins WHERE customer_id = ?', (customer_id,))
+        salt, want = (bytes.fromhex(row[0]), bytes.fromhex(row[1])) if row else (_DUMMY_SALT, None)
+        got = pin_hash(pin if isinstance(pin, str) else '', salt)
+        return want is not None and hmac.compare_digest(got, want)
 
     def close_case(self, scope, *, actor='orchestrator'):
         """Close the case this scope is bound to. Returns True only if a live case was closed."""

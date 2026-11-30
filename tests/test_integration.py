@@ -5,14 +5,14 @@ Uses a fixed planner, so nothing here calls the Anthropic API.
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.fakes import FixedPlanner
+from tests.fakes import FixedPlanner, pin_for
 
 TOKEN = 'integration-token-0123456789'
 ADMIN = {'X-Admin-Token': TOKEN}
 
 
 def form(customer='C-1', txn='T-1002', amount='80.00', reason='damaged', description=None):
-    return {'customer_id': customer, 'transaction_id': txn, 'amount': amount, 'reason': reason,
+    return {'customer_id': customer, 'transaction_id': txn, 'amount': amount, 'reason': reason, 'pin': pin_for(customer),
             'description': description}
 
 

@@ -22,6 +22,7 @@ from app.agents import AGENT_REGISTRY
 from app.casework import get_casework_store
 from app.casework.agents import email_due, has_decision
 from app.controls import gate
+from app.controls.access_control import PIN_FAILED
 from app.monitoring.audit import log_event as _audit_event
 
 MAX_STEPS = 8
@@ -96,33 +97,41 @@ class Orchestrator:
             clean.append({'agent': agent, 'task': task.strip()[:MAX_TASK_CHARS]})
         return clean, None
 
-    def handle_refund_request(self, request: dict) -> dict:
+    def handle_refund_request(self, request: dict, *, pin, client=None) -> dict:
+        """pin is required on purpose: forgetting it should blow up, not quietly skip the PIN check. it only ever goes
+        to the gate, never into the case, the logs or the planner. client is the rate-limit key, for pin_failed."""
         case_id = f'case-{uuid.uuid4().hex[:12]}'
         case = {'request': request, 'plan': None, 'results': [], 'status': 'received',
                 'scope': None, 'decision': None}
         self.memory[case_id] = case
         # a finished case leaves memory on every path, crash included, or memory grows with every request (RT-48)
         try:
-            return self._handle(case_id, case, request)
+            return self._handle(case_id, case, request, pin, client)
         finally:
             self.memory.pop(case_id, None)
             if self.on_case_finished is not None:
                 self.on_case_finished(case_id, case)
 
-    def _handle(self, case_id: str, case: dict, request: dict) -> dict:
+    def _handle(self, case_id: str, case: dict, request: dict, pin, client) -> dict:
         log_event('case_received', case_id=case_id, request=request)
 
         # kill switch goes first so a revoked agent doesn't even call the model
         if not self._authority_ok(case_id, 'before_plan'):
             return self._finish(case_id, 'halted', HALTED_MESSAGE)
 
-        # ownership check, through the gate. a pair that doesn't match gets an audited denial from limit
-        # control (same body as any other denial) and never reaches the planner
-        scope, _ = gate.open_case(request['customer_id'], request['transaction_id'])
+        # ownership check, through the gate. a pair that doesn't match, or a wrong PIN, gets an audited denial from
+        # limit control (same body as any other denial) and never reaches the planner
+        scope, denial = gate.open_case(request['customer_id'], request['transaction_id'], pin=pin)
         if scope is None:
+            if (denial or {}).get('reason') == PIN_FAILED:
+                # no lockout on purpose, anyone could lock a real customer out with it. the per-IP limits cap
+                # guessing, and this makes repeated failures visible. never the PIN
+                log_event('pin_failed', case_id=case_id, severity='medium', customer_id=request['customer_id'],
+                          client=client)
+            # pin goes in again: this runs the ownership check a second time, and without it that one would pass
             case['decision'] = gate.handle_refund_form(
                 request['customer_id'], request['transaction_id'], request['amount'],
-                request['reason'], request.get('description'))
+                request['reason'], request.get('description'), pin=pin)
             return self._finish(case_id, 'completed', FAILED_MESSAGE)
         case['scope'] = scope
         case['records_gateway'] = gate.records_for(scope)

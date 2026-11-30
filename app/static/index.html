@@ -176,6 +176,10 @@
       <label for="transaction_id">Transaction ID</label>
       <input id="transaction_id" name="transaction_id" type="text" required>
 
+      <label for="pin">PIN</label>
+      <input id="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6"
+             autocomplete="off" title="Your 6-digit PIN" required>
+
       <label for="amount">Refund amount (USD)</label>
       <input id="amount" name="amount" type="number" min="0.01" step="0.01" required>
 
@@ -250,6 +254,7 @@
       const payload = {
         customer_id: data.get("customer_id").trim(),
         transaction_id: data.get("transaction_id").trim(),
+        pin: data.get("pin"),
         amount: Number(data.get("amount")),
         reason: data.get("reason"),
         description: data.get("description").trim() || null,

@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from tests.fakes import pin_for
+
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, ROOT)
 
@@ -20,7 +22,8 @@ ADMIN = {'X-Admin-Token': 'http-test-token-0123456789'}
 
 
 def form(customer='C-1', txn='T-1002', amount='80.00', reason='damaged', **extra):
-    return {'customer_id': customer, 'transaction_id': txn, 'amount': amount, 'reason': reason, **extra}
+    return {'customer_id': customer, 'transaction_id': txn, 'amount': amount, 'reason': reason,
+            'pin': pin_for(customer), **extra}
 
 
 @unittest.skipUnless(HAVE_FASTAPI, 'fastapi/httpx not importable on this interpreter')

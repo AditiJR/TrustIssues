@@ -4,7 +4,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.fakes import FixedPlanner
+from tests.fakes import FixedPlanner, pin_for
 
 
 @pytest.fixture
@@ -30,6 +30,7 @@ def env(isolated_paths, monkeypatch):
 
 def refund(client, customer='C-1', txn='T-1002', amount='20.00', description=None):
     return client.post('/api/refund-requests', json={'customer_id': customer, 'transaction_id': txn, 'amount': amount,
+                                                    'pin': pin_for(customer),
                                                     'reason': 'damaged', 'description': description})
 
 
@@ -148,7 +149,8 @@ def test_the_real_wait_holds_the_answer_back(env, monkeypatch):
 def test_crafted_host_header_still_gets_padding_and_csp(env, host):
     client, _, waits, _ = env
     r = client.post('/api/refund-requests', headers={'host': host},
-                    json={'customer_id': 'C-2', 'transaction_id': 'T-1001', 'amount': '20.00', 'reason': 'damaged'})
+                    json={'customer_id': 'C-2', 'transaction_id': 'T-1001', 'amount': '20.00', 'reason': 'damaged',
+                          'pin': pin_for('C-2')})
     assert r.json()['outcome'] == 'denied'
     assert len(waits) == 1                                           # still padded
     assert "default-src 'none'" in r.headers['content-security-policy']   # /docs in the Host doesn't drop the CSP
