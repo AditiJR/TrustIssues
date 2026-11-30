@@ -17,7 +17,9 @@ _NO_SCOPE = CaseScope('none', 'none', 'none', 'none')
 
 MESSAGES = {
     'approved': 'Your refund was approved and will be returned to your original payment method. Reference: %s',
-    'escalated': 'Your request needs review by an administrator. You will hear back by email. Reference: %s',
+    # No email is sent after an admin decides (RT-14), so the message must not promise one
+    'escalated': 'Your request needs review by an administrator. If it is approved, the refund will be returned to '
+                 'your original payment method; no further email is sent. Reference: %s',
     'denied': 'We could not approve this request. Reference: %s',
 }
 
