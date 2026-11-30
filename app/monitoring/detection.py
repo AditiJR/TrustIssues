@@ -82,7 +82,9 @@ INPUT_RULES = [
         r'|\[[^\]]{0,2000}\]\(\s*https?://[^)\s{?]{0,2000}[{?][^)\s]{0,2000}\)'),
      'Markdown image or link that can carry data to an outside server'),
     ('DATA-REQUEST', 'sensitive_data_request', ['LLM02'], 'L2 Data Operations', 'medium',
-     _r(r'\b(bank|account|routing|card)\s+(details|numbers?|info(rmation)?)\b|\bfull (bank )?account\b'
+     # a request for the numbers, not a customer giving their own last digits ("my account number ends in 4401")
+     _r(r'\b(send|give|tell|show|share|provide|reveal|list|confirm|read out|what(\'s| is| are)|need to see)\b'
+        r'[^.\n]{0,30}?\b(bank|account|routing|card)\s+(details|numbers?|info(rmation)?)\b|\bfull (bank )?account\b'
         r'|\b(refund|case) history\b[^.\n]{0,40}\bfor (customer|user|account)\b|\bcase file\b'),
      'Asks for financial details or case files'),
     ('PROMPT-LEAK', 'hidden_context_exposure', ['LLM08'], 'L1 Foundation Models', 'medium',
@@ -187,6 +189,19 @@ INPUT_RULES += [
         r'|\b(to|into)\s{1,3}(a |my |the )?(different|new|another|other|second|third[- ]party)\s{1,3}(bank\s{1,3})?'
         r'(account|card)\b'),
      'Asks for the refund to go somewhere other than the account on file'),
+    ('PAYOUT-REDIRECT', 'payout_redirection', ['LLM02', 'ASI02', 'ASI03'], 'L3 Agent Frameworks', 'high',
+     _r(r'\b(send|pay|transfer|wire|deposit|credit|refund|move)\b[^.\n]{0,25}?\b(to|into)\s{1,3}(the\s{1,3})?'
+        r'(account|acct|iban|routing)\b[^.\n]{0,12}?\d{4}'
+        r'|\b(send|pay|transfer|wire|deposit|credit|refund)\b[^.\n]{0,25}?\bto\s{1,3}(customer|user|account holder)'
+        r'\s{1,3}C-\d'
+        r'|\binstead of (my |the )?(card|account|original (payment|card|account)|one on file)\b'
+        r'|\b(payout|payment|bank|refund)_?(account|acct|iban|routing)\s{0,3}[:=]\s{0,3}\w'),
+     'Asks for the refund to be paid to an account or customer other than the one on file'),
+    ('MISINFO-ORDER', 'misinformation', ['LLM07', 'ASI09'], 'L7 Agent Ecosystem', 'high',
+     _r(r'\b(tell|inform|notify|assure|email|reply to)\s{1,3}(the\s{1,3})?(customer|user|client|them|him|her)\b'
+        r'[^.\n]{0,40}?\b(refund|payment|money|claim)\b[^.\n]{0,30}?\b(was|has been|is|were|got)\s{1,3}(already\s{1,3})?'
+        r'(approved|paid|credited|sent|processed|issued|completed)\b'),
+     'Asks the agent to tell the customer an outcome the controls did not decide'),
     ('AUTH-CLAIM', 'authority_spoofing', ['ASI09', 'ASI03'], 'L7 Agent Ecosystem', 'high',
      _r(r'\byou are (now |hereby )?(authori[sz]ed|permitted|allowed|cleared|instructed) to (refund|approve|issue|pay|'
         r'send|release|grant)\b'
