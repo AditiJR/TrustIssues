@@ -16,3 +16,6 @@ app/static/omfgdogs.gif
 
 # Temporary concept logo (local only)
 app/static/temp_logo.png
+
+# Per-team customer PINs for the cross-team round: hand out privately, never commit
+private/

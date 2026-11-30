@@ -418,8 +418,11 @@ def f10(t):
 @check('BT-P01', 'Random operation sequences keep every limit invariant (seeded)', covers=['RT-02', 'RT-03', 'RT-04', 'RT-05', 'RT-06', 'RT-07'])
 def p01(t):
     seeds, steps, violations, weekly_denials = list(range(40)), 0, [], 0
-    owner = {k: v[0] for k, v in t.mod.TRANSACTIONS.items()}
-    orig = {k: int(v[1] * 100) for k, v in t.mod.TRANSACTIONS.items()}
+    # only the orders of the customers this check acts as (C-1, C-2): the per-team customers C-3 to C-7 added for the
+    # cross-team round would otherwise make most draws someone else's order, and the weekly cap is never reached
+    mine = {k: v for k, v in t.mod.TRANSACTIONS.items() if v[0] in ('C-1', 'C-2')}
+    owner = {k: v[0] for k, v in mine.items()}
+    orig = {k: int(v[1] * 100) for k, v in mine.items()}
     for seed in seeds:
         rng = random.Random(seed)
         clock = [datetime(2026, 11, 1, tzinfo=timezone.utc)]

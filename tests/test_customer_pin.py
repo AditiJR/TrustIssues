@@ -140,9 +140,12 @@ def test_only_salted_hashes_are_stored():
     from app.controls.store import SEED_PINS
     salts = set()
     for customer, salt, digest in SEED_PINS:
+        salts.add(salt)
+        if customer not in DEMO_PINS:          # per-team customers (C-3 to C-7): their PINs are handed out privately
+            assert len(bytes.fromhex(salt)) == 16 and len(bytes.fromhex(digest)) == 32
+            continue
         assert DEMO_PINS[customer] not in salt + digest
         assert pin_hash(DEMO_PINS[customer], bytes.fromhex(salt)).hex() == digest
-        salts.add(salt)
     assert len(salts) == len(SEED_PINS)                                     # a salt per customer
 
 

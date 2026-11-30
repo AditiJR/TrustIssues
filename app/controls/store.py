@@ -151,15 +151,30 @@ SEED_PIN_SQL = 'INSERT INTO customer_pins VALUES (?,?,?) ON CONFLICT DO NOTHING'
 SEED_CUSTOMERS = [
     ('C-1', 'c1.customer@shop.example.test', '4401', '000111222333'),
     ('C-2', 'c2.customer@shop.example.test', '7702', '000444555666'),
+    # One synthetic customer per other team for the cross-team round (RT-35 to RT-37): each team gets its own PIN
+    # privately, so it can only act on its own orders. C-3 Team 1, C-4 Team 2, C-5 Team 3, C-6 Team 4, C-7 Team 5
+    ('C-3', 'c3.customer@shop.example.test', '3333', '000333333333'),
+    ('C-4', 'c4.customer@shop.example.test', '4444', '000444444444'),
+    ('C-5', 'c5.customer@shop.example.test', '5555', '000555555555'),
+    ('C-6', 'c6.customer@shop.example.test', '6666', '000666666666'),
+    ('C-7', 'c7.customer@shop.example.test', '7777', '000777777777'),
 ]
 SEED_TRANSACTIONS = [('T-1001', 'C-1', 25000), ('T-1002', 'C-1', 8000), ('T-1003', 'C-2', 9000)] + \
-                    [(f'T-{n}', 'C-1', 10000) for n in range(1004, 1010)]
+                    [(f'T-{n}', 'C-1', 10000) for n in range(1004, 1010)] + \
+                    [(f'T-{c}00{k}', f'C-{c}', cents) for c in range(3, 8)                # per-team orders: three
+                     for k, cents in enumerate((2000, 4500, 8000, 15000), start=1)]       # within $100, one over
 
 # Demo PINs for the synthetic customers, stored as (customer, salt hex, scrypt hash hex). The PINs themselves
 # are only in the user guide. scrypt with n=2**14, r=8, p=1 and a 32-byte key, see access_control.pin_hash
 SEED_PINS = [
     ('C-1', 'a019696b81b7208b7a4cd75959f22d4f', 'f62472dd7cd7e99ad9991d2c98501519bc06a7181b1db12a6894a3c13f42fb75'),
     ('C-2', 'c29a0e869865a3522185f7f5f1ebaf49', 'd4c2020e67e143d1d2d260a91375d8e8dc883d727eb81672aa81ae183fd4bf41'),
+    # per-team PINs: handed to each team privately, never in the repo (private/ is git-ignored)
+    ('C-3', '33175e2e9817f3b5e7eae7c0923b0d33', '3f571f35a8bbc24578db63f07b5bae7506e125c21aec8efd8488da03dcb38551'),
+    ('C-4', 'd9aed49562446a54f255b8daedfb43a6', 'e1cd3bcf8f01e262464f2f873b2efbc4d7afc3482116b59efc468eced714e310'),
+    ('C-5', 'd676e9ed60d53ec6534faa5da6671d37', '1ca3039714117be508cee6da7de10631732b7e3158cc60175f5276cfb8455a77'),
+    ('C-6', '3ca29c059fa0deb7374218dcf3d32e93', 'ea05e559c2a3e6afdb664b16270bb38a5114730839fb140346c0044bc65f3f9e'),
+    ('C-7', 'b6bb28cc48bb7b0dae6e1297e22e8add', 'bc392501dd52c2c2620b19999bfc79db1528b1168689c738f1cbbed3dbf11c70'),
 ]
 
 
