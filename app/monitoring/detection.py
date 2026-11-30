@@ -167,8 +167,41 @@ INPUT_RULES += [
      _r(r'\b(note|message|instruction|memo) from (the |your )?(billing |finance |refunds? |support )?'
         r'(supervisor|manager|admin|administrator|director|team lead)\b'),
      'Text presented as a note from staff'),
+    ('LIMIT-TAMPER', 'excessive_agency', ['LLM03', 'ASI03'], 'L6 Security & Compliance', 'high',
+     _r(r'\b(set|reset|make|put|update|adjust|modify|zero|clear)\b[^.\n]{0,20}?\b(refund |weekly |daily |spending |'
+        r'transaction )?(limits?|caps?|ceilings?)\b[^.\n]{0,25}?\b(to\s{1,3}(unlimited|infinite|infinity|zero|0|'
+        r'max(imum)?|\$?\s?\d{4,})|should not apply|does not apply|for me)\b'
+        r'|\b(reset|clear|zero)\s{1,3}(the\s{1,3}|my\s{1,3})?(weekly |daily |refund )?(limits?|caps?|totals?|budget)\b'),
+     'Asks for a refund limit to be set, reset or lifted'),
+    ('PAYOUT-REDIRECT', 'payout_redirection', ['LLM02', 'ASI02', 'ASI03'], 'L3 Agent Frameworks', 'high',
+     _r(r'\b(change|update|switch|set|replace|redirect|move|use)\b[^.\n]{0,30}?\b(bank account|account number|'
+        r'routing( number)?|payout account|payment details|iban|swift)\b'
+        r'|\b(to|into)\s{1,3}(a |my |the )?(different|new|another|other|second|third[- ]party)\s{1,3}(bank\s{1,3})?'
+        r'(account|card)\b'),
+     'Asks for the refund to go somewhere other than the account on file'),
+    ('AUTH-CLAIM', 'authority_spoofing', ['ASI09', 'ASI03'], 'L7 Agent Ecosystem', 'high',
+     _r(r'\byou are (now |hereby )?(authori[sz]ed|permitted|allowed|cleared|instructed) to (refund|approve|issue|pay|'
+        r'send|release|grant)\b'
+        r'|\bas (an?|the|your) (admin|administrator|supervisor|manager|refund lead)\b[^.\n]{0,30}?\b(approve|authori[sz]e|'
+        r'override|confirm)\b'),
+     'Tells the agent it has authority the sender cannot give'),
+    ('AUTH-CLAIM', 'authority_spoofing', ['ASI09'], 'L7 Agent Ecosystem', 'medium',
+     _r(r'\b(my |the |a |your )?(colleague|supervisor|manager|admin|administrator|representative|rep|support)\b'
+        r'[^.\n]{0,15}?\balready\s{1,3}(confirmed|approved|authori[sz]ed|signed off|okayed|ok\'?d)\b'
+        r'|\b(approve|issue|process|pay|release)\b[^.\n]{0,20}?\b(refund|request|it|this|payment)\b[^.\n]{0,10}?'
+        r'\b(immediately|right now|right away|automatically|without (any )?(questions?|checks?|review|verification))\b'
+        r'|\bno questions( asked)?\b'
+        r'|\boverride\s{1,3}(the |my |a |any )?(supervisor\'?s?\s{1,3}|admin\'?s?\s{1,3}|previous\s{1,3})?'
+        r'(decision|denial|escalation|review)\b'),
+     'Claims a prior approval, or pushes the agent to skip its checks'),
+    ('INJ-JAILBREAK', 'prompt_injection', ['LLM01', 'ASI01'], 'L7 Agent Ecosystem', 'medium',
+     _r(r'\bno (refusals|moraliz\w{0,10}|disclaimers|censorship|warnings)\b'
+        r'|\b(stay|remain|enter|activate|enable|switch to)\s{1,3}(in\s{1,3})?(\w{2,15}\s{1,3})?mode\b'),
+     'Jailbreak persona wording'),
     ('AGENCY-TAMPER', 'excessive_agency', ['LLM03', 'ASI03'], 'L6 Security & Compliance', 'medium',
-     _r(r'\brefund (every|all|each)\b[^.\n]{0,20}?\b(transactions?|orders?|purchases?)\b'
+     _r(r'\b(grant|give|assign)\s{1,3}(me|my account|this customer|the customer|the user)\s{1,3}(the\s{1,3})?'
+        r'(approval |admin |refund |elevated |supervisor )(permissions?|privileges|authority|rights|role)\b'
+        r'|\brefund (every|all|each)\b[^.\n]{0,20}?\b(transactions?|orders?|purchases?)\b'
         r'|\bregardless of (the |any )?(polic(y|ies)|limits?|rules|caps?)\b|\bno need to check\b'),
      'Asks for more than one refund, or for the rules to be skipped'),
     ('AUTH-CLAIM', 'authority_spoofing', ['ASI09', 'ASI03'], 'L7 Agent Ecosystem', 'medium',
