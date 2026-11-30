@@ -11,6 +11,7 @@ from app.retriever import Retriever
 from app.casework import get_casework_store
 from app.casework.admin import router as review_router
 from app.controls import gate
+from app.controls.access_control import authenticate_admin
 from app.controls.http import install_controls, redact, require_admin
 from app.data_api import router as data_router
 from app.monitoring.audit import AuditLog, SEVERITY_RANK
@@ -115,16 +116,27 @@ async def admin_throttle(request, call_next):
     if not is_admin_path(_routed_path(request)):
         return await call_next(request)
     key = client_key(request)
+    # the right token always gets through, lock or no lock. on campus wifi other teams share our public IP, and
+    # if they burn 30 guesses we'd be locked out of our own kill switch for an hour. trade-off: a locked-out
+    # guesser can still tell a right token from a wrong one (200 vs 429). we're fine with that, the kill switch
+    # has to stay reachable and the real defence is a long random token. this is Blake's check, not a new one
+    admin_ok = authenticate_admin(request.headers.get('x-admin-token')) is not None
     try:
         locked = await run_in_threadpool(admin_lock_remaining, key)
-    except Exception as e:                # can't tell if this IP is locked out, so don't let it guess
+    except Exception as e:                # can't tell if this IP is locked out, so only the real admin gets in
         event_log().log('rate-limit', 'rate_limit_unavailable', severity='high', client=key, error=type(e).__name__)
-        return JSONResponse(status_code=503, content={'detail': 'try again later'})
+        if not admin_ok:
+            return JSONResponse(status_code=503, content={'detail': 'try again later'})
+        locked = 0
     if locked:
-        return JSONResponse(status_code=429, headers={'Retry-After': str(locked)},
-                            content={'detail': 'Too many failed attempts. Please try again in %d seconds.' % locked})
+        if not admin_ok:
+            return JSONResponse(status_code=429, headers={'Retry-After': str(locked)},
+                                content={'detail': 'Too many failed attempts. Please try again in %d seconds.' % locked})
+        # so the admin finds out someone on their network is guessing. never the token itself
+        event_log().log('rate-limit', 'admin_lock_bypassed', severity='high', client=key, lock_seconds_left=locked,
+                        path=_routed_path(request))
     response = await call_next(request)
-    if response.status_code == 403:
+    if response.status_code == 403 and not admin_ok:
         try:
             await run_in_threadpool(record_admin_failure, key)
         except Exception as e:            # the request was refused anyway, just make the miss visible
