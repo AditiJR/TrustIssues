@@ -181,6 +181,7 @@ class TaskRequest(BaseModel):
     data: dict = {}
 
 _PLAIN_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$')
+_PIN = re.compile(r'[0-9]{6}')                # exactly 6 digits, checked with fullmatch
 
 
 class RefundRequest(BaseModel):
@@ -189,6 +190,10 @@ class RefundRequest(BaseModel):
     amount: condecimal(gt=0, max_digits=10, decimal_places=2)
     reason: Literal['damaged', 'not_received', 'duplicate_charge']
     description: Optional[constr(max_length=1000)] = None
+    # the customer's 6-digit PIN (RT-35 to RT-38). not a hard 6-digit rule here on purpose: a 422 for a bad PIN would
+    # tell an attacker the PIN was the problem. anything that isn't 6 digits becomes a PIN that can't match, so it
+    # fails exactly like a wrong id. never logged, scanned, stored or shown, see submit_refund_request
+    pin: Optional[constr(max_length=64)] = None
 
 @app.get('/', include_in_schema=False)
 async def index():
@@ -221,9 +226,11 @@ def submit_refund_request(req: RefundRequest, request: Request):
         event_log().log('intake', 'quarantine_queued', review_id=review_id, rule_ids=scan.rule_ids)
         return {'status': 'quarantined', 'outcome': 'escalated', 'steps': [], 'reference': review_id,
                 'message': 'Your request needs a manual review by an administrator. Reference: %s' % review_id}
-    case_input = req.dict()
+    # the PIN goes to the ownership check and nowhere else: not into the case, the logs or the planner prompt
+    case_input = req.dict(exclude={'pin'})
     case_input['amount'] = str(case_input['amount'])  # Decimal -> str, otherwise json can't log it
-    result = orchestrator.handle_refund_request(case_input)
+    pin = req.pin if req.pin and _PIN.fullmatch(req.pin) else ''
+    result = orchestrator.handle_refund_request(case_input, pin=pin, client=client_key(request))
     if result['status'] == 'unavailable':
         raise HTTPException(status_code=503, detail='try again later')
     return result

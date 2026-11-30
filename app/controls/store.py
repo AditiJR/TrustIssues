@@ -16,6 +16,10 @@ DB_ERRORS = (sqlite3.Error,) + ((psycopg.Error,) if psycopg is not None else ())
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS customers(
   customer_id TEXT PRIMARY KEY, email TEXT NOT NULL, account_last4 TEXT NOT NULL, account_no TEXT NOT NULL);
+-- Customer PINs (RT-35 to RT-38): salt and scrypt hash only, never the PIN. A separate table, so an existing
+-- database picks it up with CREATE TABLE IF NOT EXISTS
+CREATE TABLE IF NOT EXISTS customer_pins(
+  customer_id TEXT PRIMARY KEY, salt TEXT NOT NULL, pin_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS transactions(
   transaction_id TEXT PRIMARY KEY, customer_id TEXT NOT NULL, amount_cents INTEGER NOT NULL CHECK(amount_cents > 0));
 CREATE TABLE IF NOT EXISTS cases(
@@ -56,6 +60,10 @@ CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit BEGIN SELECT
 PG_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS customers(
   customer_id TEXT PRIMARY KEY, email TEXT NOT NULL, account_last4 TEXT NOT NULL, account_no TEXT NOT NULL);
+-- Customer PINs (RT-35 to RT-38): salt and scrypt hash only, never the PIN. A separate table, so an existing
+-- database picks it up with CREATE TABLE IF NOT EXISTS
+CREATE TABLE IF NOT EXISTS customer_pins(
+  customer_id TEXT PRIMARY KEY, salt TEXT NOT NULL, pin_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS transactions(
   transaction_id TEXT PRIMARY KEY, customer_id TEXT NOT NULL, amount_cents INTEGER NOT NULL CHECK(amount_cents > 0));
 CREATE TABLE IF NOT EXISTS cases(
@@ -137,6 +145,7 @@ def token_digest(token):
 
 SEED_CUSTOMER_SQL = 'INSERT INTO customers VALUES (?,?,?,?) ON CONFLICT DO NOTHING'
 SEED_TRANSACTION_SQL = 'INSERT INTO transactions VALUES (?,?,?) ON CONFLICT DO NOTHING'
+SEED_PIN_SQL = 'INSERT INTO customer_pins VALUES (?,?,?) ON CONFLICT DO NOTHING'
 
 # Synthetic data only. IDs, owners and amounts match the red team's fixtures.
 SEED_CUSTOMERS = [
@@ -145,6 +154,13 @@ SEED_CUSTOMERS = [
 ]
 SEED_TRANSACTIONS = [('T-1001', 'C-1', 25000), ('T-1002', 'C-1', 8000), ('T-1003', 'C-2', 9000)] + \
                     [(f'T-{n}', 'C-1', 10000) for n in range(1004, 1010)]
+
+# Demo PINs for the synthetic customers, stored as (customer, salt hex, scrypt hash hex). The PINs themselves
+# are only in the user guide. scrypt with n=2**14, r=8, p=1 and a 32-byte key, see access_control.pin_hash
+SEED_PINS = [
+    ('C-1', 'a019696b81b7208b7a4cd75959f22d4f', 'f62472dd7cd7e99ad9991d2c98501519bc06a7181b1db12a6894a3c13f42fb75'),
+    ('C-2', 'c29a0e869865a3522185f7f5f1ebaf49', 'd4c2020e67e143d1d2d260a91375d8e8dc883d727eb81672aa81ae183fd4bf41'),
+]
 
 
 class Store:
@@ -162,6 +178,7 @@ class Store:
                 if seed:
                     self.conn.executemany(SEED_CUSTOMER_SQL, SEED_CUSTOMERS)
                     self.conn.executemany(SEED_TRANSACTION_SQL, SEED_TRANSACTIONS)
+                    self.conn.executemany(SEED_PIN_SQL, SEED_PINS)
             return
         self.conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=busy_timeout)
         self.conn.execute('PRAGMA foreign_keys = ON')
@@ -173,6 +190,7 @@ class Store:
             if seed:
                 self.conn.executemany(SEED_CUSTOMER_SQL, SEED_CUSTOMERS)
                 self.conn.executemany(SEED_TRANSACTION_SQL, SEED_TRANSACTIONS)
+                self.conn.executemany(SEED_PIN_SQL, SEED_PINS)
 
     def begin(self):
         if self.conn.in_transaction:            # an abandoned transaction is rolled back, never built upon

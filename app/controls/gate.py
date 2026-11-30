@@ -74,8 +74,8 @@ def public_view(decision):
     return {'outcome': decision['outcome'], 'message': decision['message'], 'reference': decision['decision_id']}
 
 
-def open_case(customer_id, transaction_id, *, actor='intake'):
-    return _controls()['ac'].open_case(customer_id, transaction_id, actor=actor)
+def open_case(customer_id, transaction_id, *, actor='intake', pin=None):
+    return _controls()['ac'].open_case(customer_id, transaction_id, actor=actor, pin=pin)
 
 
 def records_for(scope, *, actor='records-agent'):
@@ -93,10 +93,11 @@ def request_refund(scope, amount, reason_code, description=None, *, actor='refun
     return _with_message(d)
 
 
-def handle_refund_form(customer_id, transaction_id, amount, reason_code, description=None):
+def handle_refund_form(customer_id, transaction_id, amount, reason_code, description=None, *, pin=None):
     """Deterministic path for POST /api/refund-requests: ownership check, then limit control.
-    Returns the full decision; pass it through public_view() before sending it to a customer."""
-    scope, denial = open_case(customer_id, transaction_id)
+    Returns the full decision; pass it through public_view() before sending it to a customer.
+    Pass the form's pin: without it the ownership check here skips the PIN, so a wrong PIN could open a case."""
+    scope, denial = open_case(customer_id, transaction_id, pin=pin)
     if scope is None:
         # No case exists. Run the request through limit control with a scope that matches nothing, so the
         # refusal still gets a decision id and an audit row and can never turn into an approval.

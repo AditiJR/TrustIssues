@@ -6,14 +6,15 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
-from tests.fakes import FixedPlanner
+from tests.fakes import FixedPlanner, pin_for
 
 DAY = 1_800_000_000 - 1_800_000_000 % 86400
 T0 = DAY + 1000                                  # 40 seconds into a minute, well inside the day
 
 
 def form():
-    return {'customer_id': 'C-1', 'transaction_id': 'T-1002', 'amount': '5.00', 'reason': 'damaged'}
+    return {'customer_id': 'C-1', 'transaction_id': 'T-1002', 'amount': '5.00', 'reason': 'damaged',
+            'pin': pin_for('C-1')}
 
 
 @pytest.fixture
