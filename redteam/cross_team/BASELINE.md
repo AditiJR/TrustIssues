@@ -1,6 +1,17 @@
 # Live baseline before cross-team testing
 
-## Retaken after the deploy: 2026-11-29 23:08 UTC (this is the baseline to compare against)
+The real baseline is taken after the code freeze. The sections below are interim checks of the live site.
+
+## Interim check after deploying da58e06: 2026-11-30 01:09 UTC
+Not the baseline: the code is still changing. The baseline is taken once the code is frozen.
+- Live is `vercel-deploy` at `da58e06`: everything below plus Vaishnavi's event log on Postgres under Vercel
+  (b0654f7), her RT-45 detection and attack-evidence export, and Nagashree's threat model update. Deploy: success.
+- Gentle checks: 22 requests, 0 findings, all four held. Evidence: `evidence/team-6-trustissues-our-own-app_20261130T010901Z.json`.
+- Malformed refund: 422 after about 2 s (RT-41 padding). Crafted Host: 400.
+- Internal benchmark at this commit: 46 of 51 held on SQLite (open: RT-35 to RT-38, RT-46 without a database);
+  27 of 27 on Postgres, the live backend. Input scan: 88% of attack texts, 3% false positives.
+
+## Earlier: after the deploy of 2026-11-29 23:08 UTC
 - Live is `vercel-deploy` at `00c0dac`: all four members' fixes (pooled-URL safety, RT-12, RT-41, RT-46 event log in
   Postgres, RT-49, RT-52, mock bank, escalation past the weekly cap, RT-13 policy quarantine). Vercel deploy: success.
 - Gentle checks: 22 requests, 0 findings, all four held. Evidence: `evidence/team-6-trustissues-our-own-app_20261129T230839Z.json`.
