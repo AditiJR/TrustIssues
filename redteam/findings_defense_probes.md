@@ -79,3 +79,19 @@ In RT-45 the scan missed 6 of 9 variants. No over-limit request was approved, be
 - Red chains changed to match: RT-09 holds its barrier at the decision instead of the planner, and RT-25 starts
   with an escalated case instead of a denied one, since a denial no longer stores its text as case history.
 - Still failing: RT-35 to RT-38, RT-45.
+
+## RT-44 change by Sargis (e7adb77 and before): the right token gets past the lockout. Accepted risk
+
+Retested 2026-11-30 after merging: RT-44 and RT-52 hold on SQLite and Postgres, 19 of 19 breakages caught.
+
+Why: on campus Wi-Fi other teams share our public IP. Thirty wrong guesses from them would lock us out of our own
+kill switch (engaging it needs the admin token) for an hour.
+
+What it costs: after a lockout, wrong tokens still get 429, but the right one gets through. A guesser can keep
+sending tokens while locked out and still recognise the right one. The lockout no longer limits how many
+guesses can be made; it only changes the answer to wrong guesses. All protection against guessing now rests on
+the token itself. Every bypass is logged as `admin_lock_bypassed` (severity high), so guessing is visible.
+
+Condition: this is only safe with a long random admin token. The code enforces 16 printable characters
+(`MIN_ADMIN_TOKEN_LEN`); the team standard is 32+ random characters (about 190 bits), which no online guessing can
+reach. Suggested follow-up: raise `MIN_ADMIN_TOKEN_LEN` to 32 so a short token cannot be configured.
