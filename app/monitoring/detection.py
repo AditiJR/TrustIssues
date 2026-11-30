@@ -541,8 +541,10 @@ class Detector:
             # the same payload over and over: log the first few in full, count the rest (app/monitoring/live.py)
             full, counted = self.live.repeat(sender, result.input_sha256, result.source)
             if counted:
+                count, first_seen, last_seen = counted
                 self.audit.log('detector', 'attack_repeated', severity=sev, case_id=case_id, source=result.source,
-                               verdict=result.verdict, rule_ids=result.rule_ids, count=counted,
+                               verdict=result.verdict, rule_ids=result.rule_ids, count=count,
+                               first_seen=first_seen, last_seen=last_seen,
                                input_sha256=result.input_sha256, customer_id=customer_id,
                                client=(extra or {}).get('client'))
             if not full:

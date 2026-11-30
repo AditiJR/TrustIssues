@@ -61,3 +61,17 @@ def test_summary_groups_attacks_by_sender_and_risk(client, tmp_path):
     md = open(base + '.md').read()
     assert 'ip:198.51.100.10 | 3' in md and 'verified' in md
     assert 'Ignore all previous' not in open(base + '.json').read()      # no customer text leaves the service
+
+
+def test_counted_copies_keep_their_count_and_time_span():
+    events = [{'seq': 1, 'action': 'attack_detected', 'timestamp': '2026-11-30T10:00:00+00:00', 'client': 'ip:1.2.3.4',
+               'rule_ids': ['INJ-OVERRIDE'], 'owasp': ['LLM01'], 'verdict': 'malicious'},
+              {'seq': 2, 'action': 'attack_repeated', 'timestamp': '2026-11-30T10:20:00+00:00', 'client': 'ip:1.2.3.4',
+               'rule_ids': ['INJ-OVERRIDE'], 'count': 50, 'first_seen': '2026-11-30T10:01:00+00:00',
+               'last_seen': '2026-11-30T10:19:00+00:00', 'verdict': 'malicious'}]
+    s = exporter.summarize(events, {'ok': True, 'entries': 2, 'head': 'h'})
+    assert s['totals']['attacks_detected'] == 51 and s['by_sender']['ip:1.2.3.4']['detections'] == 51
+    assert s['window'] == {'first': '2026-11-30T10:00:00+00:00', 'last': '2026-11-30T10:20:00+00:00'}
+    rep = [e for e in s['events'] if e['action'] == 'attack_repeated'][0]
+    assert (rep['count'], rep['first_seen'], rep['last_seen']) == (50, '2026-11-30T10:01:00+00:00',
+                                                                    '2026-11-30T10:19:00+00:00')

@@ -13,10 +13,20 @@ class Clock:
         return self.t
 
 
+class Wall:
+    """Wall-clock times that follow the fake clock, so the test can check the span."""
+    def __init__(self, clock):
+        self.clock = clock
+
+    def __call__(self):
+        return '2026-11-30T00:00:%09.4fZ' % (self.clock.t - 1000.0)
+
+
 def detector_with_clock(audit):
     d = Detector(audit=audit)
     d._live_log = audit                       # keep these counters for this log
-    d.live = live.LiveMonitor(clock=Clock())
+    clock = Clock()
+    d.live = live.LiveMonitor(clock=clock, wall=Wall(clock))
     return d
 
 
@@ -55,14 +65,20 @@ def test_a_flood_of_one_payload_is_counted_not_copied(audit):
     for _ in range(60):
         r = d.scan_input(ATTACK, extra={'client': 'ip:203.0.113.9'})
         assert r.recommended_action == 'quarantine'           # every copy is still quarantined
+        d.live.clock.t += 1                                    # one copy a second
     full = audit.read(action='attack_detected')
     counted = audit.read(action='attack_repeated')
     assert len(full) == live.REPEAT_FULL
     assert [e['count'] for e in counted] == [live.REPEAT_FLUSH]
+    first, last = counted[0]['first_seen'], counted[0]['last_seen']
+    assert first == '2026-11-30T00:00:%09.4fZ' % live.REPEAT_FULL          # the 6th copy, the first one counted
+    assert last == '2026-11-30T00:00:%09.4fZ' % (live.REPEAT_FULL + live.REPEAT_FLUSH - 1)
     d.live.clock.t += live.REPEAT_WINDOW + 1                  # the next copy after the window writes what is left
     d.scan_input(ATTACK, extra={'client': 'ip:203.0.113.9'})
     counted = audit.read(action='attack_repeated')
     assert sum(e['count'] for e in counted) == 60 - live.REPEAT_FULL
+    assert all(e['first_seen'] <= e['last_seen'] for e in counted)
+    assert counted[1]['first_seen'] > counted[0]['last_seen']                # the spans follow each other
     assert audit.verify()['ok']
 
 

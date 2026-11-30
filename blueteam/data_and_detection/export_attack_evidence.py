@@ -41,6 +41,7 @@ def summarize(events, chain, since=None):
     repeated = [e for e in events if e.get('action') == 'attack_repeated']
     risks = Counter(r for e in detections for r in e.get('owasp') or [])
     times = [e.get('timestamp') for e in events if e.get('timestamp')]
+    times += [e[k] for e in repeated for k in ('first_seen', 'last_seen') if e.get(k)]   # counted copies' span
     by_sender = {}
     for e in detections:
         s = by_sender.setdefault(e.get('client') or 'not recorded', {'detections': 0, 'rules': Counter(),
@@ -72,7 +73,8 @@ def summarize(events, chain, since=None):
                       for k, v in sorted(by_sender.items(), key=lambda kv: -kv[1]['detections'])},
         'events': [{k: e.get(k) for k in ('seq', 'event_id', 'timestamp', 'action', 'severity', 'client', 'source',
                                           'verdict', 'recommended_action', 'rule_ids', 'owasp', 'input_sha256',
-                                          'review_id', 'rule_id', 'subject') if e.get(k) is not None}
+                                          'review_id', 'rule_id', 'subject', 'count', 'first_seen', 'last_seen')
+                    if e.get(k) is not None}
                    for e in events],
     }
 

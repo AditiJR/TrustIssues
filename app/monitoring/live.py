@@ -8,8 +8,9 @@ attacks).
                    inside ALERT_WINDOW seconds raises one security_alert at once, then at most one per window.
   Repeat filter    the same input from the same sender, again and again: the first REPEAT_FULL copies inside
                    REPEAT_WINDOW are logged in full, the rest are counted and written as one attack_repeated
-                   event per REPEAT_FLUSH copies (or when the next copy arrives after the window). A flood of one
-                   payload then costs a few rows, not thousands (RT-49), and nothing is dropped from the count.
+                   event per REPEAT_FLUSH copies (or when the next copy arrives after the window), with the time
+                   the first and the last counted copy arrived. A flood of one payload then costs a few rows, not
+                   thousands (RT-49), and nothing is dropped from the count or the time span.
 
 Both keep at most MAX_KEYS senders (oldest dropped first), so memory stays bounded (RT-48). They are per
 instance: on Vercel each instance counts on its own, and the behaviour monitor still sees the whole log.
@@ -18,6 +19,7 @@ Limit: copies counted but not yet written when an instance stops are lost; the f
 import threading
 import time
 from collections import OrderedDict, deque
+from datetime import datetime, timezone
 
 ALERT_THRESHOLD = 3
 ALERT_WINDOW = 1800            # seconds
@@ -28,12 +30,13 @@ MAX_KEYS = 5000
 
 
 class LiveMonitor:
-    def __init__(self, clock=time.monotonic):
+    def __init__(self, clock=time.monotonic, wall=None):
         self.clock = clock
+        self.wall = wall or (lambda: datetime.now(timezone.utc).isoformat())
         self._lock = threading.Lock()
         self._hits = OrderedDict()        # sender -> deque of (t, event_id, rule_ids, customer_id)
         self._alerted = OrderedDict()     # sender -> time of the last alert
-        self._repeats = OrderedDict()     # (sender, input sha256, source) -> [window start, logged, counted]
+        self._repeats = OrderedDict()     # (sender, sha256, source) -> [window start, logged, counted, first, last]
 
     @staticmethod
     def _trim(d):
@@ -41,25 +44,29 @@ class LiveMonitor:
             d.popitem(last=False)
 
     def repeat(self, sender, sha, source):
-        """(log_in_full, copies_to_write_as_attack_repeated)."""
-        now, key = self.clock(), (sender, sha, source)
+        """(log_in_full, to_write). to_write is None, or (count, first_seen, last_seen) of copies that were counted
+        and must now be written as one attack_repeated event."""
+        now, wall, key = self.clock(), self.wall(), (sender, sha, source)
         with self._lock:
             r = self._repeats.get(key)
             if r is None or now - r[0] > REPEAT_WINDOW:
-                left = r[2] if r else 0
-                self._repeats[key] = [now, 1, 0]
+                left = (r[2], r[3], r[4]) if r and r[2] else None
+                self._repeats[key] = [now, 1, 0, None, None]
                 self._repeats.move_to_end(key)
                 self._trim(self._repeats)
                 return True, left
             self._repeats.move_to_end(key)
             if r[1] < REPEAT_FULL:
                 r[1] += 1
-                return True, 0
+                return True, None
             r[2] += 1
+            r[3] = r[3] or wall
+            r[4] = wall
             if r[2] >= REPEAT_FLUSH:
-                n, r[2] = r[2], 0
-                return False, n
-            return False, 0
+                out = (r[2], r[3], r[4])
+                r[2], r[3], r[4] = 0, None, None
+                return False, out
+            return False, None
 
     def observe(self, sender, event_id, rule_ids, customer_id):
         """The alert to log if this sender just crossed the threshold, else None."""
