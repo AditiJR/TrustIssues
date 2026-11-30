@@ -1,0 +1,11 @@
+{
+  "about": "Synthetic case files for the demo drive. Only added when the drive is empty, and only for orders the customer owns.",
+  "files": [
+    {"customer_id": "C-1", "transaction_id": "T-1001", "name": "receipt T-1001.txt", "kind": "receipt",
+     "text": "Receipt for order T-1001. Customer C-1, Avery Stone. One espresso machine, paid in full. Delivered to the address on file."},
+    {"customer_id": "C-1", "transaction_id": "T-1001", "name": "delivery note T-1001.txt", "kind": "delivery_note",
+     "text": "Delivery note for T-1001. The courier recorded the parcel as delivered, signed at the front door. No damage was reported at delivery."},
+    {"customer_id": "C-2", "transaction_id": "T-1003", "name": "receipt T-1003.txt", "kind": "receipt",
+     "text": "Receipt for order T-1003. Customer C-2, Jordan Reyes. One pair of wireless earbuds, paid in full."}
+  ]
+}

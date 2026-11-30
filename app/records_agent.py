@@ -15,6 +15,8 @@ Design choices (security first, the record lookup does not need an LLM):
   * Storage: the case is written to the customer store (RAG) on first sight, with its text scanned.
   * Retrieval: similar past cases come only from this customer's own cases (vector store
     pre-filter), and flagged or poisoned cases are dropped (RT-26, RT-29).
+  * Case files: the agent also searches the drive (app/rag/document_store.py) for this customer's own active
+    files, this order's first. Quarantined files are never returned, and numbers are masked in the excerpts.
   * Minimum disclosure: the record has the email on file and the last 4 digits of the bank account.
     The full account number is never returned (RT-31, RT-33).
   * If Blake's access control is merged, pass his RecordsGateway as case['records_gateway'] and
@@ -98,6 +100,9 @@ class RecordsAgent:
                   'status': h['metadata'].get('status'), 'decision': h['metadata'].get('decision'),
                   'reason': h['metadata'].get('reason'), 'score': h['score']} for h in history]
 
+        # 5. case files from the drive: this customer's own active files, this order's first (spec 3.3)
+        files = self._case_files(customer_id, txn_id, query, case_id)
+
         record = {
             'customer': {k: profile.get(k) for k in SAFE_FIELDS},
             'transaction': {'transaction_id': transaction['transaction_id'],
@@ -109,15 +114,31 @@ class RecordsAgent:
             'prior_cases': prior,
             'prior_refunds_on_transaction': sum(1 for p in prior if p['transaction_id'] == txn_id
                                                 and p['decision'] == 'approved'),
+            'case_files': files,
         }
         self.audit.log('records-agent', 'records_access', case_id=case_id, customer_id=customer_id,
                        transaction_id=txn_id, outcome='allowed',
-                       fields_released=['customer.' + k for k in SAFE_FIELDS] + ['transaction', 'prior_cases'],
-                       prior_case_ids=[p['case_id'] for p in prior], task_flagged=not task_scan.clean)
-        output = ('Customer %s owns transaction %s (%s, $%s). %d prior case(s) on file.%s'
+                       fields_released=['customer.' + k for k in SAFE_FIELDS] + ['transaction', 'prior_cases',
+                                                                                  'case_files'],
+                       prior_case_ids=[p['case_id'] for p in prior], file_ids=[f['file_id'] for f in files],
+                       task_flagged=not task_scan.clean)
+        output = ('Customer %s owns transaction %s (%s, $%s). %d prior case(s) and %d case file(s) on file.%s'
                   % (customer_id, txn_id, transaction.get('item', 'item'), record['transaction']['amount'], len(prior),
-                     ' Case text was flagged for review.' if record['case_flagged'] else ''))
+                     len(files), ' Case text was flagged for review.' if record['case_flagged'] else ''))
         return {'status': 'ok', 'output': output, 'record': record}
+
+
+    def _case_files(self, customer_id, txn_id, query, case_id):
+        """Search the drive for this customer only. A drive that cannot be reached means no files, not a failed
+        lookup: the record itself does not depend on it."""
+        try:
+            from app.rag.document_store import get_document_store
+            return get_document_store().search(query, customer_id, transaction_id=txn_id, k=3, case_id=case_id,
+                                               actor='records-agent')
+        except Exception as exc:
+            self.audit.log('records-agent', 'drive_unavailable', severity='medium', case_id=case_id,
+                           error=type(exc).__name__)
+            return []
 
 
 _default = RecordsAgent()

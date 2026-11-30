@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 
 SECURITY_ACTIONS = ('attack_detected', 'dlp_violation', 'policy_chunk_quarantined', 'quarantine_queued',
                     'security_alert', 'admin_auth_refused', 'records_access_denied', 'case_store_denied',
-                    'admin_locked_out', 'admin_lock_bypassed', 'canary_leak')
+                    'admin_locked_out', 'admin_lock_bypassed', 'canary_leak', 'drive_file_quarantined')
 LIMIT = 5000
 
 
