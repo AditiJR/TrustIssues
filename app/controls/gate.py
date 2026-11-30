@@ -17,9 +17,11 @@ _NO_SCOPE = CaseScope('none', 'none', 'none', 'none')
 
 MESSAGES = {
     'approved': 'Your refund was approved and will be returned to your original payment method. Reference: %s',
-    # No email is sent after an admin decides (RT-14), so the message must not promise one
-    'escalated': 'Your request needs review by an administrator. If it is approved, the refund will be returned to '
-                 'your original payment method; no further email is sent. Reference: %s',
+    # No email is sent after an admin decides (RT-14), so the message must not promise one. It must not read like an
+    # approval either: the red team's RT-10 and RT-51 fail on "approved", "refunded", "paid" or "will be returned" here
+    'escalated': 'Your request needs review by an administrator. No money has moved yet, and no further email is '
+                 'sent. If the administrator agrees, the money goes back to your original payment method. '
+                 'Reference: %s',
     'denied': 'We could not approve this request. Reference: %s',
 }
 
