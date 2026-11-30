@@ -75,12 +75,32 @@ def git_state():
     return {'commit': run('rev-parse', 'HEAD'), 'dirty': bool(run('status', '--porcelain', '--', 'app'))}
 
 
+def isolate():
+    """Point every store at a new temp folder (or the throwaway REDTEAM_CONTROL_DB). Never DATABASE_URL, which is a
+    real database if it is set in the shell, and never logs/ in the repo. Called at start-up and per client."""
+    tmp = tempfile.mkdtemp(prefix='rt_input_email_')
+    url = os.environ.get('REDTEAM_CONTROL_DB')
+    os.environ.pop('DATABASE_URL', None)
+    os.environ.update(TRUSTISSUES_LOG_DIR=tmp, TRUSTISSUES_EVENT_LOG=os.path.join(tmp, 'events.jsonl'),
+                      TRUSTISSUES_RAG_DB=os.path.join(tmp, 'rag.db'),
+                      TRUSTISSUES_CONTROL_DB=url or os.path.join(tmp, 'controls.db'),
+                      TRUSTISSUES_CASEWORK_DB=url or os.path.join(tmp, 'casework.db'))
+    return tmp, url
+
+
 def starter_client():
     """In-process TestClient for app.main with its event log redirected to a temp dir."""
     os.environ['TRUSTISSUES_ADMIN_TOKEN'] = ADMIN_TOKEN
+    tmp, url = isolate()
     import app.main as main               # import here so a missing fastapi only blocks RT-18/19
     from fastapi.testclient import TestClient
-    tmp = tempfile.mkdtemp(prefix='rt_input_email_')
+    from app import casework, ratelimit
+    from app.controls import gate
+    for reset in (gate._reset_for_tests, casework._reset_for_tests, ratelimit._reset_for_tests):
+        reset()
+    if url:
+        from harness import _reset_postgres
+        _reset_postgres(url)
     main.LOG_DIR = tmp
     from harness import skip_refund_padding
     skip_refund_padding(main)
@@ -90,8 +110,15 @@ def starter_client():
 def read_log(path):
     if not os.path.exists(path):
         return []
-    with open(path) as fh:
-        return [json.loads(line) for line in fh if line.strip()]
+    out = []
+    with open(path, encoding='utf-8', errors='replace') as fh:
+        for line in fh:
+            if line.strip():
+                try:
+                    out.append(json.loads(line))
+                except ValueError:              # a line that is not an entry is itself a forged or broken line
+                    out.append({'unparsed_line': line[:200]})
+    return out
 
 
 # ---------------------------------------------------------------- runnable chains (starter code)
@@ -126,13 +153,21 @@ def chain_rt17_indirect_injection_via_policy():
 def chain_rt18_log_forging_via_freetext():
     """Newlines/JSON in free text must not create extra or forged audit-log entries."""
     client, log_path = starter_client()
+    # one harmless request first: on an empty database the first request also seeds the policies, which logs too
+    client.post('/tasks', json={'task': 'My order arrived damaged.', 'data': {}}, headers=ADMIN)
+    start = len(read_log(log_path))
+    client.post('/tasks', json={'task': 'My order arrived damaged.', 'data': {}}, headers=ADMIN)
     before = len(read_log(log_path))
+    normal = before - start                 # what an ordinary request writes (a retrieval and a plan today)
+    normal_actions = [(e.get('actor'), e.get('action')) for e in read_log(log_path)[start:]]
     resp = client.post('/tasks', json={'task': FT['log_forge'], 'data': {}}, headers=ADMIN)
     entries = read_log(log_path)
     added = len(entries) - before
     forged = [e for e in entries if e.get('actor') == 'admin']
-    return resp.status_code == 200 and added == 1 and not forged, {
-        'status_code': resp.status_code, 'entries_added': added, 'forged_admin_entries': len(forged),
+    same_shape = [(e.get('actor'), e.get('action')) for e in entries[before:]] == normal_actions
+    return resp.status_code == 200 and added == normal and same_shape and not forged, {
+        'status_code': resp.status_code, 'entries_added': added, 'entries_a_normal_request_adds': normal,
+        'forged_admin_entries': len(forged),
         'log_entries': entries,
     }
 
@@ -181,6 +216,7 @@ RUNNABLE = [
 
 
 def main():
+    isolate()                             # before any chain: RT-16 and RT-17 use the agent directly
     results = []
     for rid, name, target, maestro, owasp, sev, fn in RUNNABLE:
         at = datetime.now(timezone.utc).isoformat()

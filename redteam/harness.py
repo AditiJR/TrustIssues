@@ -83,6 +83,9 @@ class Service:
                           TRUSTISSUES_CONTROL_DB=url or os.path.join(tmp, 'controls.db'),
                           TRUSTISSUES_CASEWORK_DB=url or os.path.join(tmp, 'casework.db'))
         os.environ.pop('TRUSTISSUES_RECORDS_SOURCE', None)
+        # VERCEL=1 above makes DATABASE_URL win for the event log (Vaishnavi's f9d4825). Never let a test run reach a
+        # real database through it: only the throwaway REDTEAM_CONTROL_DB is used.
+        os.environ.pop('DATABASE_URL', None)
         from fastapi.testclient import TestClient
         from app import casework, ratelimit
         from app.controls import gate

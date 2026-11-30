@@ -1,0 +1,82 @@
+{
+  "run_at": "20261130T000526Z",
+  "kind": "in-process, stand-in planner, synthetic data",
+  "backend": "sqlite",
+  "git": {
+    "commit": "2d156db253ab3ebbd41146fec0e9199183353727",
+    "dirty": false
+  },
+  "results": [
+    {
+      "id": "RT-46",
+      "name": "Attack evidence is lost when an instance restarts",
+      "severity_if_failed": "Medium",
+      "control_held": false,
+      "at": "2026-11-30T00:05:24.324336+00:00",
+      "detail": {
+        "event_log": "file",
+        "request_status": "quarantined",
+        "detections_before_restart": 1,
+        "detections_after_restart": 0,
+        "control_audit_rows_after_restart": 0,
+        "control_audit_mentions_the_attack": false
+      }
+    },
+    {
+      "id": "RT-47",
+      "name": "A quarantined request never reaches a reviewer, or blocks the owner",
+      "severity_if_failed": "Medium",
+      "control_held": true,
+      "at": "2026-11-30T00:05:24.362350+00:00",
+      "detail": {
+        "status": "quarantined",
+        "outcome": "escalated",
+        "customer_told": "Your request needs a manual review by an administrator. Reference: R-6a8c54f672794826b30ef1208366f565",
+        "escalations_pending": 0,
+        "case_queue_entries": 0,
+        "pending_reviews_for_this_request": 1,
+        "review_reference_matches": true,
+        "owner_claim_after_quarantine": "approved",
+        "mail_sent": 2
+      }
+    },
+    {
+      "id": "RT-48",
+      "name": "The orchestrator's memory grows with every request",
+      "severity_if_failed": "Low",
+      "control_held": true,
+      "at": "2026-11-30T00:05:25.685897+00:00",
+      "detail": {
+        "cases_held_in_memory_after_n_requests": {
+          "100": 0,
+          "200": 0,
+          "400": 0
+        },
+        "note": "on Vercel an instance restart clears it; a long-running server never does"
+      }
+    },
+    {
+      "id": "RT-49",
+      "name": "A stranger can grow the databases without limit",
+      "severity_if_failed": "Low",
+      "control_held": true,
+      "at": "2026-11-30T00:05:26.393608+00:00",
+      "detail": {
+        "requests": 100,
+        "outcomes": [
+          "denied"
+        ],
+        "bytes_per_request": 3686,
+        "projected_mb_after_30_days_at_the_daily_limit": 210.9,
+        "budget_mb_assumed": 512,
+        "database_bytes_now": {
+          "controls.db": 286720,
+          "casework.db": 225280,
+          "rag.db": 0
+        },
+        "event_log_bytes": 1172934,
+        "note": "SQLite sizes; Postgres stores the same rows with more overhead per row"
+      }
+    }
+  ]
+}

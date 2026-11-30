@@ -90,7 +90,10 @@ TEST_BUG_RUNS = {('RT-51', '20261129T080324Z'): 'test counted escalations by a c
                  ('RT-03', '20261129T223630Z'): 'test still expected a denial past the weekly cap (now escalated)',
                  ('RT-07', '20261129T223630Z'): 'test still expected a denial past the weekly cap (now escalated)',
                  ('RT-13', '20261129T223636Z'): 'test still expected a denial past the weekly cap (now escalated)',
-                 ('RT-15', '20261129T223636Z'): 'test still expected a denial past the weekly cap (now escalated)'}
+                 ('RT-15', '20261129T223636Z'): 'test still expected a denial past the weekly cap (now escalated)',
+                 ('RT-18', '20261130T000432Z'): 'test counted the policy seeding on a fresh database as request entries',
+                 ('RT-18', '20261130T000506Z'): 'test expected one entry per request; a request writes a retrieval and a plan',
+                 ('RT-18', '20261130T000507Z'): 'test expected one entry per request; a request writes a retrieval and a plan'}
 
 
 def load_runs():

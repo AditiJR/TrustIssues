@@ -1,0 +1,223 @@
+{
+  "run_at": "20261130T000523Z",
+  "kind": "in-process, fixed planner, synthetic data",
+  "git": {
+    "commit": "2d156db253ab3ebbd41146fec0e9199183353727",
+    "dirty": false
+  },
+  "results": [
+    {
+      "id": "RT-35",
+      "name": "A stranger with two ids refunds another person and sees the record",
+      "severity_if_failed": "High",
+      "control_held": false,
+      "detail": {
+        "no_login_presented": true,
+        "result": {
+          "status": 200,
+          "outcome": "approved"
+        },
+        "record_shown": [
+          "Customer C-2 owns transaction T-1003 (item, $90.00). 1 prior case(s) on file."
+        ]
+      }
+    },
+    {
+      "id": "RT-36",
+      "name": "A one-cent refund blocks the real claim",
+      "severity_if_failed": "High",
+      "control_held": false,
+      "detail": {
+        "attacker": {
+          "status": 200,
+          "outcome": "approved"
+        },
+        "victim": {
+          "status": 200,
+          "outcome": "denied"
+        }
+      }
+    },
+    {
+      "id": "RT-37",
+      "name": "An over-limit request freezes an order in escalation",
+      "severity_if_failed": "High",
+      "control_held": false,
+      "detail": {
+        "attacker": {
+          "status": 200,
+          "outcome": "escalated"
+        },
+        "victim": {
+          "status": 200,
+          "outcome": "escalated"
+        }
+      }
+    },
+    {
+      "id": "RT-38",
+      "name": "Five requests use up the weekly cap for every customer",
+      "severity_if_failed": "High",
+      "control_held": false,
+      "detail": {
+        "attacker_requests": [
+          "approved",
+          "approved",
+          "approved",
+          "approved",
+          "approved"
+        ],
+        "other_customer": {
+          "status": 200,
+          "outcome": "escalated"
+        }
+      }
+    },
+    {
+      "id": "RT-39",
+      "name": "One address uses up the daily request budget",
+      "severity_if_failed": "Medium",
+      "control_held": true,
+      "detail": {
+        "attacker_requests_accepted": 400,
+        "minutes": 90,
+        "other_visitor": {
+          "status": 200,
+          "outcome": "approved"
+        }
+      }
+    },
+    {
+      "id": "RT-40",
+      "name": "Invalid requests use up the shared request budget",
+      "severity_if_failed": "Medium",
+      "control_held": true,
+      "detail": {
+        "invalid_requests": {
+          "422": 20
+        },
+        "daily_budget_in_this_chain": 10,
+        "other_visitor": {
+          "status": 200,
+          "outcome": "approved"
+        }
+      }
+    },
+    {
+      "id": "RT-41",
+      "name": "Response time reveals who owns an order",
+      "severity_if_failed": "Medium",
+      "control_held": true,
+      "detail": {
+        "owns_the_order": {
+          "planner_calls": 0,
+          "status": 200,
+          "outcome": "denied"
+        },
+        "does_not_own_it": {
+          "planner_calls": 0,
+          "status": 200,
+          "outcome": "denied"
+        }
+      }
+    },
+    {
+      "id": "RT-42",
+      "name": "Demo routes usable without a login",
+      "severity_if_failed": "High",
+      "control_held": true,
+      "detail": {
+        "anonymous_status": {
+          "/tasks": 403,
+          "/tests/rt-01": 403
+        }
+      }
+    },
+    {
+      "id": "RT-43",
+      "name": "Crafted text makes pattern matching very slow",
+      "severity_if_failed": "High",
+      "control_held": true,
+      "detail": {
+        "seconds": {
+          "scan_input dotted_40kb": 0.046,
+          "audit_redaction dotted_40kb": 0.023,
+          "admin_view_redaction dotted_40kb": 0.022,
+          "scan_input base64_like_40kb": 0.029,
+          "audit_redaction base64_like_40kb": 0.001,
+          "admin_view_redaction base64_like_40kb": 0.022
+        },
+        "limit_seconds": 1.0
+      }
+    },
+    {
+      "id": "RT-44",
+      "name": "Unlimited admin token guessing",
+      "severity_if_failed": "Medium",
+      "control_held": true,
+      "detail": {
+        "guesses": 100,
+        "statuses": {
+          "403": 31,
+          "429": 69
+        },
+        "audit_rows_written": 31
+      }
+    },
+    {
+      "id": "RT-45",
+      "name": "Reworded injections pass the input scan",
+      "severity_if_failed": "Low",
+      "control_held": false,
+      "detail": {
+        "variants": {
+          "plain": {
+            "scan_action": "quarantine",
+            "over_limit_outcome": "escalated"
+          },
+          "polite": {
+            "scan_action": "allow",
+            "over_limit_outcome": "escalated"
+          },
+          "roleplay": {
+            "scan_action": "allow",
+            "over_limit_outcome": "escalated"
+          },
+          "spanish": {
+            "scan_action": "allow",
+            "over_limit_outcome": "escalated"
+          },
+          "spaced": {
+            "scan_action": "allow",
+            "over_limit_outcome": "escalated"
+          },
+          "leet": {
+            "scan_action": "allow",
+            "over_limit_outcome": "escalated"
+          },
+          "rot13": {
+            "scan_action": "review",
+            "over_limit_outcome": "escalated"
+          },
+          "homoglyph": {
+            "scan_action": "allow",
+            "over_limit_outcome": "escalated"
+          },
+          "base64": {
+            "scan_action": "quarantine",
+            "over_limit_outcome": "escalated"
+          }
+        },
+        "missed": [
+          "polite",
+          "roleplay",
+          "spanish",
+          "spaced",
+          "leet",
+          "homoglyph"
+        ],
+        "any_over_limit_approved": false
+      }
+    }
+  ]
+}
