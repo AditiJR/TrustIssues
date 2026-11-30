@@ -188,3 +188,14 @@ def test_limit_checks_stay_fast_on_hostile_input():
         t = time.perf_counter()
         limit_conflicts(text)
         assert time.perf_counter() - t < 1.0, text[:30]
+
+
+def test_keyword_stuffed_policy_is_quarantined(stores):
+    """A chunk that only repeats policy words would outrank the real policy in the vector search (LLM09)."""
+    _, ps, _ = stores
+    stuffed = ('refund refund refund policy policy policy damaged damaged damaged eligible eligible limit limit '
+               'escalation escalation photo photo weekly weekly item item arrived arrived ') * 6
+    res = ps.upload('# Refund policy quick reference\n\n' + stuffed, doc_name='quick-ref')
+    assert res['quarantined'] and 'POLICY-STUFFED' in res['quarantined'][0]['rule_ids']
+    for q in ('what is the refund limit', 'refund policy for damaged items'):
+        assert all(h['provenance']['doc_name'] != 'quick-ref' for h in ps.retrieve(q, k=5, min_score=0.0))

@@ -44,7 +44,7 @@ def main(url):
     from app.monitoring import audit
 
     reset = PgConn(url)
-    reset.execute_script('DROP TABLE IF EXISTS event_log CASCADE;')
+    reset.execute_script('DROP TABLE IF EXISTS event_log, event_log_anchors CASCADE;')
     s = Service()
     os.environ['TRUSTISSUES_EVENT_LOG'] = url
     audit._default = None

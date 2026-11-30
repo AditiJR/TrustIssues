@@ -24,6 +24,8 @@ from app.monitoring.audit import get_audit_log, SEVERITIES
 from app.monitoring.behavior import BehaviorMonitor
 from app.monitoring.detection import get_detector
 from app.rag import get_policy_store
+from app.rag.policy_journal import PolicyJournalError
+from app.rag.document_store import KINDS, MAX_FILE_CHARS, DriveError, get_document_store
 from app.records_agent import records_agent
 
 MIN_TOKEN = 16
@@ -83,6 +85,8 @@ def upload_policy(body: PolicyUpload):
     try:
         return get_policy_store().upload(body.text, title=body.title, doc_name=body.doc_name, uploaded_by='admin',
                                          approve=body.approve)
+    except PolicyJournalError as exc:        # not durable, so not made: try again once the database is back
+        raise HTTPException(status_code=503, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -109,6 +113,8 @@ def download_policy(doc_name: str, version: int):
 def approve_policy(doc_name: str, version: int):
     try:
         return get_policy_store().approve(version, doc_name=doc_name, approved_by='admin')
+    except PolicyJournalError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     except KeyError:
         raise HTTPException(status_code=404, detail='no such policy version')
     except ValueError as exc:
@@ -117,7 +123,11 @@ def approve_policy(doc_name: str, version: int):
 
 @router.post('/policies/{doc_name}/{version}/reject')
 def reject_policy(doc_name: str, version: int):
-    if not get_policy_store().reject(version, doc_name=doc_name, rejected_by='admin'):
+    try:
+        changed = get_policy_store().reject(version, doc_name=doc_name, rejected_by='admin')
+    except PolicyJournalError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    if not changed:
         raise HTTPException(status_code=409, detail='only a pending version can be rejected')
     return {'doc_name': doc_name, 'version': version, 'status': 'rejected'}
 
@@ -147,7 +157,8 @@ def scan_text(body: ScanRequest):
 def detections(min_severity: Literal[SEVERITIES] = 'low', limit: conint(ge=1, le=1000) = 200):
     """Security-relevant events, newest last: detections, DLP hits, quarantines, alerts, refused admin calls."""
     actions = {'attack_detected', 'dlp_violation', 'policy_chunk_quarantined', 'security_alert', 'admin_auth_refused',
-               'records_access_denied', 'case_store_denied'}
+               'records_access_denied', 'case_store_denied', 'admin_locked_out', 'admin_lock_bypassed', 'canary_leak',
+               'drive_file_quarantined', 'attack_repeated'}
     events = get_audit_log().read(min_severity=min_severity)
     hits = [e for e in events if e.get('action') in actions
             or (isinstance(e.get('detection'), dict) and e['detection'].get('verdict') not in (None, 'clean'))]
@@ -171,6 +182,56 @@ def records_lookup(body: RecordsLookup):
     return {'case_id': case_id, **records_agent(case_id, task, {'request': req})}
 
 
+# ------------------------------------------------------------------ case-file drive (spec 3.3 document management)
+class DocumentUpload(BaseModel):
+    customer_id: constr(strip_whitespace=True, min_length=1, max_length=64)
+    name: constr(strip_whitespace=True, min_length=1, max_length=100)
+    text: constr(min_length=1, max_length=MAX_FILE_CHARS)
+    kind: Literal[KINDS] = 'other'
+    transaction_id: Optional[constr(strip_whitespace=True, min_length=1, max_length=64)] = None
+    case_id: Optional[constr(strip_whitespace=True, min_length=1, max_length=64)] = None
+
+
+class DocumentSearch(BaseModel):
+    customer_id: constr(strip_whitespace=True, min_length=1, max_length=64)
+    query: constr(min_length=1, max_length=1000)
+    transaction_id: Optional[constr(max_length=64)] = None
+    k: conint(ge=1, le=10) = 3
+
+
+@router.post('/documents')
+def upload_document(body: DocumentUpload):
+    """Store a case file. It is scanned first: a file carrying instructions or exfiltration is quarantined."""
+    try:
+        return get_document_store().upload(body.customer_id, body.name, body.text, kind=body.kind,
+                                           transaction_id=body.transaction_id, case_id=body.case_id)
+    except DriveError as e:
+        raise HTTPException(status_code=404 if str(e) == 'unknown customer' else 400, detail=str(e))
+
+
+@router.get('/documents')
+def list_documents(customer_id: constr(min_length=1, max_length=64), transaction_id: Optional[str] = None,
+                   kind: Optional[Literal[KINDS]] = None, include_quarantined: bool = False):
+    """One customer's files (no text). Quarantined files only with include_quarantined=true."""
+    return get_document_store().list(customer_id, transaction_id=transaction_id, kind=kind,
+                                     include_quarantined=include_quarantined)
+
+
+@router.get('/documents/{file_id}')
+def get_document(file_id: str):
+    """One file with its text, as JSON (never rendered as a page)."""
+    row = get_document_store().get(file_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail='no such file')
+    return row
+
+
+@router.post('/documents/search')
+def search_documents(body: DocumentSearch):
+    """Search one customer's active files. The customer filter is applied before scoring."""
+    return get_document_store().search(body.query, body.customer_id, transaction_id=body.transaction_id, k=body.k)
+
+
 # ------------------------------------------------------------------ audit / investigation
 @router.get('/events')
 def audit_events(case_id: Optional[str] = None, action: Optional[str] = None, min_severity: Optional[str] = None,
@@ -180,6 +241,7 @@ def audit_events(case_id: Optional[str] = None, action: Optional[str] = None, mi
 
 
 @router.get('/events/verify')
-def verify_audit():
-    """Hash-chain check of the event log. Keep the returned 'head' somewhere else to anchor it."""
-    return get_audit_log().verify()
+def verify_audit(mode: Literal['full', 'quick'] = 'full'):
+    """Hash-chain check of the event log, with its signed checkpoints. mode=quick starts at the newest checkpoint
+    (fast on a big log); the default full check re-reads every row."""
+    return get_audit_log().verify(quick=mode == 'quick')

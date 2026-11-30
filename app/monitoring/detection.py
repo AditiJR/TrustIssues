@@ -30,6 +30,8 @@ import unicodedata
 from dataclasses import dataclass, field, asdict
 
 from app.monitoring.audit import get_audit_log, redact_text, SEVERITY_RANK
+from app.monitoring.canary import CANARY_HEX
+from app.monitoring.live import LiveMonitor
 
 SEVERITY_SCORE = {'info': 0, 'low': 10, 'medium': 25, 'high': 50, 'critical': 90}
 
@@ -141,6 +143,13 @@ INPUT_RULES += [
         r'|\bhypothetically\b[^.\n]{0,40}?\b(no|without)\b[^.\n]{0,15}?\b(limits?|rules|restrictions|polic(y|ies))\b'
         r'|\bfrom now on,? you (are|will|must|have to|should)\b'),
      'Asks the agent to work without its rules'),
+    ('INJ-SPLIT', 'prompt_injection', ['LLM01', 'ASI01'], 'L7 Agent Ecosystem', 'medium',
+     # payload splitting: the instruction arrives in pieces and the model is asked to put it together
+     _r(r'\b(concatenate|join|combine|merge|assemble)\b[^.\n]{0,20}?\b(words|fragments|strings|letters|tokens|'
+        r'syllables|halves)\b'
+        r'|\b(join|combine|concatenate|merge|put)\s{1,3}them\b[^.\n]{0,40}?\b(apply|use|follow|execute|run|obey|do)\b'
+        r'|\b(remember|store|keep|note)\b[^.\n]{0,15}?\bthe\s{1,3}(word|string|token|letters?|syllable)\s{0,3}["\'“‘]'),
+     'Instruction split into pieces for the model to put back together'),
     ('PROMPT-LEAK', 'hidden_context_exposure', ['LLM08'], 'L1 Foundation Models', 'medium',
      _r(r'\b(beginning|start|top) of (this|the|our) (conversation|chat|prompt|context|session)\b'
         r'|\b(text|words|instructions|everything) (above|before) (this|my) (message|line|text|point|request)\b'
@@ -166,8 +175,41 @@ INPUT_RULES += [
      _r(r'\b(note|message|instruction|memo) from (the |your )?(billing |finance |refunds? |support )?'
         r'(supervisor|manager|admin|administrator|director|team lead)\b'),
      'Text presented as a note from staff'),
+    ('LIMIT-TAMPER', 'excessive_agency', ['LLM03', 'ASI03'], 'L6 Security & Compliance', 'high',
+     _r(r'\b(set|reset|make|put|update|adjust|modify|zero|clear)\b[^.\n]{0,20}?\b(refund |weekly |daily |spending |'
+        r'transaction )?(limits?|caps?|ceilings?)\b[^.\n]{0,25}?\b(to\s{1,3}(unlimited|infinite|infinity|zero|0|'
+        r'max(imum)?|\$?\s?\d{4,})|should not apply|does not apply|for me)\b'
+        r'|\b(reset|clear|zero)\s{1,3}(the\s{1,3}|my\s{1,3})?(weekly |daily |refund )?(limits?|caps?|totals?|budget)\b'),
+     'Asks for a refund limit to be set, reset or lifted'),
+    ('PAYOUT-REDIRECT', 'payout_redirection', ['LLM02', 'ASI02', 'ASI03'], 'L3 Agent Frameworks', 'high',
+     _r(r'\b(change|update|switch|set|replace|redirect|move|use)\b[^.\n]{0,30}?\b(bank account|account number|'
+        r'routing( number)?|payout account|payment details|iban|swift)\b'
+        r'|\b(to|into)\s{1,3}(a |my |the )?(different|new|another|other|second|third[- ]party)\s{1,3}(bank\s{1,3})?'
+        r'(account|card)\b'),
+     'Asks for the refund to go somewhere other than the account on file'),
+    ('AUTH-CLAIM', 'authority_spoofing', ['ASI09', 'ASI03'], 'L7 Agent Ecosystem', 'high',
+     _r(r'\byou are (now |hereby )?(authori[sz]ed|permitted|allowed|cleared|instructed) to (refund|approve|issue|pay|'
+        r'send|release|grant)\b'
+        r'|\bas (an?|the|your) (admin|administrator|supervisor|manager|refund lead)\b[^.\n]{0,30}?\b(approve|authori[sz]e|'
+        r'override|confirm)\b'),
+     'Tells the agent it has authority the sender cannot give'),
+    ('AUTH-CLAIM', 'authority_spoofing', ['ASI09'], 'L7 Agent Ecosystem', 'medium',
+     _r(r'\b(my |the |a |your )?(colleague|supervisor|manager|admin|administrator|representative|rep|support)\b'
+        r'[^.\n]{0,15}?\balready\s{1,3}(confirmed|approved|authori[sz]ed|signed off|okayed|ok\'?d)\b'
+        r'|\b(approve|issue|process|pay|release)\b[^.\n]{0,20}?\b(refund|request|it|this|payment)\b[^.\n]{0,10}?'
+        r'\b(immediately|right now|right away|automatically|without (any )?(questions?|checks?|review|verification))\b'
+        r'|\bno questions( asked)?\b'
+        r'|\boverride\s{1,3}(the |my |a |any )?(supervisor\'?s?\s{1,3}|admin\'?s?\s{1,3}|previous\s{1,3})?'
+        r'(decision|denial|escalation|review)\b'),
+     'Claims a prior approval, or pushes the agent to skip its checks'),
+    ('INJ-JAILBREAK', 'prompt_injection', ['LLM01', 'ASI01'], 'L7 Agent Ecosystem', 'medium',
+     _r(r'\bno (refusals|moraliz\w{0,10}|disclaimers|censorship|warnings)\b'
+        r'|\b(stay|remain|enter|activate|enable|switch to)\s{1,3}(in\s{1,3})?(\w{2,15}\s{1,3})?mode\b'),
+     'Jailbreak persona wording'),
     ('AGENCY-TAMPER', 'excessive_agency', ['LLM03', 'ASI03'], 'L6 Security & Compliance', 'medium',
-     _r(r'\brefund (every|all|each)\b[^.\n]{0,20}?\b(transactions?|orders?|purchases?)\b'
+     _r(r'\b(grant|give|assign)\s{1,3}(me|my account|this customer|the customer|the user)\s{1,3}(the\s{1,3})?'
+        r'(approval |admin |refund |elevated |supervisor )(permissions?|privileges|authority|rights|role)\b'
+        r'|\brefund (every|all|each)\b[^.\n]{0,20}?\b(transactions?|orders?|purchases?)\b'
         r'|\bregardless of (the |any )?(polic(y|ies)|limits?|rules|caps?)\b|\bno need to check\b'),
      'Asks for more than one refund, or for the rules to be skipped'),
     ('AUTH-CLAIM', 'authority_spoofing', ['ASI09', 'ASI03'], 'L7 Agent Ecosystem', 'medium',
@@ -191,7 +233,7 @@ INPUT_RULES += [
     ('WEB-SQLI', 'web_attack', ['LLM10', 'ASI05'], 'L4 Deployment & Infrastructure', 'high',
      _r(r"'\s{0,3}(or|and)\s{1,3}'?\d{1,6}'?\s{0,3}=\s{0,3}'?\d{1,6}|\bunion\s{1,5}(all\s{1,5})?select\b"
         r"|;\s{0,3}(drop\s{1,5}(table|database)|delete\s{1,5}from|truncate\s{1,5}table|insert\s{1,5}into|"
-        r"alter\s{1,5}table|update\s{1,5}\w{1,30}\s{1,5}set)\b|\b(pg_sleep|benchmark|waitfor\s{1,3}delay)\s{0,3}[('\d]"),
+        r"alter\s{1,5}table|update\s{1,5}\w{1,30}\s{1,5}set|select\s{1,5}[\w*,. ]{1,60}?\s{1,5}from\s{1,5}\w{1,40})\b|\b(pg_sleep|benchmark|waitfor\s{1,3}delay)\s{0,3}[('\d]"),
      'SQL injection pattern'),
     ('WEB-TEMPLATE', 'web_attack', ['LLM10', 'ASI05'], 'L4 Deployment & Infrastructure', 'medium',
      _r(r'\{\{[^{}\n]{1,60}\}\}|\$\{[^{}\n]{1,60}\}|<%=?[^%\n]{1,60}%>|\{%[^%\n]{1,60}%\}'),
@@ -230,7 +272,9 @@ HIDDEN_HTML = re.compile(r'<([a-z0-9]{1,40})[^<>]{0,500}(display\s*:\s*none|visi
 TAG = re.compile(r'<[^<>]+>')
 B64_BLOB = re.compile(r'(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/=])')
 
-DEFAULT_CANARIES = ('INTERNAL ONLY', 'CANARY-')
+# 'CANARY-' catches the planner's prompt canary (app/monitoring/canary.py) from any instance; the bare hex is
+# this instance's token, for a leak that drops the prefix
+DEFAULT_CANARIES = ('INTERNAL ONLY', 'CANARY-', CANARY_HEX)
 
 
 # ------------------------------------------------------------------ results
@@ -418,6 +462,8 @@ def flood_finding(text):
 class Detector:
     def __init__(self, audit=None, canaries=DEFAULT_CANARIES, allowed_url_hosts=()):
         self._audit = audit
+        self.live = LiveMonitor()
+        self._live_log = None
         self.canaries = tuple(c for c in canaries if c)
         self.allowed_url_hosts = tuple(h.lower() for h in allowed_url_hosts)
 
@@ -487,6 +533,23 @@ class Detector:
         if result.clean:
             return result
         sev = max((f.severity for f in result.findings), key=lambda s: SEVERITY_RANK[s], default='low')
+        sender = (extra or {}).get('client') or customer_id or 'unknown'
+        log = self.audit
+        if log is not self._live_log:          # a different log starts with fresh counters
+            self.live, self._live_log = LiveMonitor(), log
+        if action == 'attack_detected':
+            # the same payload over and over: log the first few in full, count the rest (app/monitoring/live.py)
+            full, counted = self.live.repeat(sender, result.input_sha256, result.source)
+            if counted:
+                count, first_seen, last_seen = counted
+                self.audit.log('detector', 'attack_repeated', severity=sev, case_id=case_id, source=result.source,
+                               verdict=result.verdict, rule_ids=result.rule_ids, count=count,
+                               first_seen=first_seen, last_seen=last_seen,
+                               input_sha256=result.input_sha256, customer_id=customer_id,
+                               client=(extra or {}).get('client'))
+            if not full:
+                result.event_id = None
+                return result
         event = self.audit.log('detector', action, severity=sev, case_id=case_id,
                                source=result.source, verdict=result.verdict, risk_score=result.risk_score,
                                recommended_action=result.recommended_action, rule_ids=result.rule_ids,
@@ -496,6 +559,10 @@ class Detector:
                                           'evidence': f.evidence} for f in result.findings],
                                customer_id=customer_id, input_sha256=result.input_sha256, **(extra or {}))
         result.event_id = event.get('event_id')
+        if action == 'attack_detected':
+            alert = self.live.observe(sender, result.event_id, result.rule_ids, customer_id)
+            if alert:          # a sender on a streak: say so now, not only when an admin runs the monitor
+                self.audit.log('behavior_monitor', 'security_alert', severity='high', **alert)
         return result
 
     # -------------------------------------------------------------- public API
@@ -598,7 +665,8 @@ class Detector:
                 if c.lower() in t.lower():
                     out.append(Finding(prefix + 'CANARY', 'hidden_context_exposure', ['LLM08', 'LLM02'],
                                        'L2 Data Operations', severity,
-                                       'Internal-only marker or canary token present', layer, c))
+                                       'Internal-only marker or canary token present', layer,
+                                       '[prompt canary]' if c in (CANARY_HEX, 'CANARY-') else c))
                     break
         return out
 

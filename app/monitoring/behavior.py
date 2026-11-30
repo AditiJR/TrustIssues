@@ -92,7 +92,7 @@ class BehaviorMonitor:
         n, w = self.cfg['injection']
         by = defaultdict(list)
         for t, e in timed:
-            if _action(e) == 'attack_detected' and e.get('verdict') in ('suspicious', 'malicious'):
+            if _action(e) in ('attack_detected', 'attack_repeated') and e.get('verdict') in ('suspicious', 'malicious'):
                 by[_source(e)].append((t, e))
         for who, evs in by.items():
             for burst in self._bursts(evs, n, w):
@@ -170,7 +170,10 @@ class BehaviorMonitor:
         and also check the audit chain itself."""
         events = self.audit.read() + list(extra_events)
         alerts = self.analyze([e for e in events if e.get('action') != 'security_alert'])
-        chain = self.audit.verify()
+        try:
+            chain = self.audit.verify(quick=True)     # routine run: from the last signed checkpoint
+        except TypeError:                             # an audit log without a quick mode
+            chain = self.audit.verify()
         if not chain['ok']:
             alerts.append({'rule_id': 'BEH-AUDIT-TAMPER', 'severity': 'critical', 'subject': 'audit log',
                            'summary': 'Audit log hash chain is broken: %s at line %s' % (chain['problem'], chain['line']),

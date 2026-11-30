@@ -27,6 +27,7 @@ restart (RT-46). Postgres keeps them. If Postgres cannot be reached the log fall
 that it did, rather than failing the request.
 """
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -97,6 +98,46 @@ def _entry_hash(prev_hash, entry):
 
 def _now_iso():
     return datetime.now(timezone.utc).isoformat()
+
+
+# ------------------------------------------------------------------ signed checkpoints
+# The chain catches an edited, removed or reordered row, but not rows cut from the end, nor a log that someone
+# with write access rewrote and re-hashed from the start. So every ANCHOR_EVERY rows, and on every verify, the
+# head (seq and hash) is stored as a checkpoint signed with a key that is not in the log's storage: the
+# environment's TRUSTISSUES_AUDIT_ANCHOR_KEY, else one derived from TRUSTISSUES_ADMIN_TOKEN. verify() then
+# checks every checkpoint: a row it names must still be there with the same hash. Left open: rows cut after the
+# newest checkpoint, by someone who also deletes nothing else, and anything done by a holder of the key.
+ANCHOR_EVERY = 100
+
+
+def anchor_key():
+    raw = os.environ.get('TRUSTISSUES_AUDIT_ANCHOR_KEY') or os.environ.get('TRUSTISSUES_ADMIN_TOKEN') or ''
+    if len(raw) < 16:
+        return None                       # no usable secret configured: no checkpoints, verify works as before
+    return hmac.new(raw.encode('utf-8'), b'trustissues event-log checkpoint', hashlib.sha256).digest()
+
+
+def make_anchor(seq, head_hash, key):
+    at = _now_iso()
+    mac = hmac.new(key, ('%d|%s|%s' % (seq, head_hash, at)).encode('ascii'), hashlib.sha256).hexdigest()
+    return {'seq': int(seq), 'hash': head_hash, 'at': at, 'mac': mac}
+
+
+def check_anchors(anchors, hash_at, head_seq, key):
+    """(problem, seq) for the first checkpoint that does not hold, or (None, None). hash_at(seq) -> hash or None."""
+    for a in anchors:
+        try:
+            expected = hmac.new(key, ('%d|%s|%s' % (int(a['seq']), a['hash'], a['at'])).encode('ascii'),
+                                hashlib.sha256).hexdigest()
+        except (KeyError, TypeError, ValueError):
+            return 'unreadable checkpoint', None
+        if not hmac.compare_digest(str(a.get('mac', '')), expected):
+            return 'checkpoint signature invalid (forged, or the key changed)', a['seq']
+        if int(a['seq']) > head_seq:
+            return 'rows removed after a signed checkpoint', a['seq']
+        if hash_at(int(a['seq'])) != a['hash']:
+            return 'history rewritten before a signed checkpoint', a['seq']
+    return None, None
 
 
 @contextmanager
@@ -188,9 +229,37 @@ class AuditLog:
                 fh.write((json.dumps(entry, ensure_ascii=True, default=str) + '\n').encode('ascii'))
                 fh.flush()
                 os.fsync(fh.fileno())
+            if entry['seq'] % ANCHOR_EVERY == 0:
+                self._anchor(entry['seq'], entry['hash'])
         except OSError as exc:
             entry['write_error'] = type(exc).__name__
         return entry
+
+    # -------------------------------------------------------------- checkpoints
+    @property
+    def anchor_path(self):
+        return self.path + '.anchors'
+
+    def _anchors(self):
+        if not os.path.exists(self.anchor_path):
+            return []
+        out = []
+        with open(self.anchor_path, 'rb') as fh:
+            for raw in fh:
+                try:
+                    out.append(json.loads(raw))
+                except ValueError:
+                    out.append({})          # check_anchors reports it
+        return out
+
+    def _anchor(self, seq, head_hash):
+        key = anchor_key()
+        if key is None:
+            return
+        with open(self.anchor_path, 'ab') as fh:
+            fh.write((json.dumps(make_anchor(seq, head_hash, key)) + '\n').encode('ascii'))
+            fh.flush()
+            os.fsync(fh.fileno())
 
     # -------------------------------------------------------------- reading
     def read(self, *, action=None, actor=None, case_id=None, min_severity=None, since=None, limit=None):
@@ -221,15 +290,17 @@ class AuditLog:
                 out.append(e)
         return out[-limit:] if limit else out
 
-    def verify(self):
-        """Check the hash chain.
+    def verify(self, quick=False):
+        """Check the hash chain. quick is accepted for the same interface as the Postgres store; the file is always
+        checked in full (it is the local store, and reading it is cheap).
 
         Lines written by the original starter code have no hash. They are allowed only before the
         first chained line. Returns ok plus where the first problem is, so an investigator can look."""
         report = {'ok': True, 'entries': 0, 'chained': 0, 'legacy_unchained': 0, 'problem': None, 'line': None,
-                  'head': GENESIS}
+                  'head': GENESIS, 'mode': 'full'}
+        hashes = {}
         if not os.path.exists(self.path):
-            return report
+            return self._verify_anchors(report, hashes)        # a deleted log fails against its checkpoints
         prev, expected_seq = GENESIS, 1
         with open(self.path, 'rb') as fh:
             for lineno, raw in enumerate(fh, 1):
@@ -253,9 +324,24 @@ class AuditLog:
                 if _entry_hash(prev, e) != e.get('hash'):
                     return {**report, 'ok': False, 'problem': 'content changed after it was written', 'line': lineno}
                 prev, expected_seq = e['hash'], expected_seq + 1
+                hashes[e['seq']] = e['hash']
                 report['chained'] += 1
         report['head'] = prev
-        return report
+        return self._verify_anchors(report, hashes)
+
+    def _verify_anchors(self, report, hashes):
+        key = anchor_key()
+        if key is None:
+            return {**report, 'checkpoints': None}
+        with self._lock, _process_lock(self.path):
+            anchors = self._anchors()
+            problem, seq = check_anchors(anchors, hashes.get, report['chained'], key)
+            if problem:
+                return {**report, 'ok': False, 'problem': problem, 'line': seq, 'checkpoints': len(anchors)}
+            if report['chained'] and (not anchors or int(anchors[-1]['seq']) != report['chained']):
+                self._anchor(report['chained'], report['head'])
+                anchors.append(None)
+        return {**report, 'checkpoints': len(anchors)}
 
 
 # ------------------------------------------------------------------ module-level default

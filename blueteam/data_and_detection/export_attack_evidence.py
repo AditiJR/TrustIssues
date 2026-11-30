@@ -18,7 +18,9 @@ from collections import Counter
 from datetime import datetime, timezone
 
 SECURITY_ACTIONS = ('attack_detected', 'dlp_violation', 'policy_chunk_quarantined', 'quarantine_queued',
-                    'security_alert', 'admin_auth_refused', 'records_access_denied', 'case_store_denied')
+                    'security_alert', 'admin_auth_refused', 'records_access_denied', 'case_store_denied',
+                    'admin_locked_out', 'admin_lock_bypassed', 'canary_leak', 'drive_file_quarantined',
+                    'attack_repeated')
 LIMIT = 5000
 
 
@@ -35,8 +37,11 @@ def fetch(get, since=None):
 
 def summarize(events, chain, since=None):
     detections = [e for e in events if e.get('action') == 'attack_detected']
+    # copies of one payload from one sender are logged once with a count (app/monitoring/live.py)
+    repeated = [e for e in events if e.get('action') == 'attack_repeated']
     risks = Counter(r for e in detections for r in e.get('owasp') or [])
     times = [e.get('timestamp') for e in events if e.get('timestamp')]
+    times += [e[k] for e in repeated for k in ('first_seen', 'last_seen') if e.get(k)]   # counted copies' span
     by_sender = {}
     for e in detections:
         s = by_sender.setdefault(e.get('client') or 'not recorded', {'detections': 0, 'rules': Counter(),
@@ -45,12 +50,19 @@ def summarize(events, chain, since=None):
         s['rules'].update(e.get('rule_ids') or [])
         if e.get('customer_id'):
             s['customer_ids'].add(str(e['customer_id']))
+    for e in repeated:
+        s = by_sender.setdefault(e.get('client') or 'not recorded', {'detections': 0, 'rules': Counter(),
+                                                                    'customer_ids': set()})
+        s['detections'] += int(e.get('count') or 0)
+        s['rules'].update({r: int(e.get('count') or 0) for r in e.get('rule_ids') or []})
     return {
         'exported_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'since': since,
         'window': {'first': min(times) if times else None, 'last': max(times) if times else None},
         'chain': {'ok': chain.get('ok'), 'entries': chain.get('entries'), 'head': chain.get('head'),
                   'store': chain.get('store', 'file')},
-        'totals': {'security_events': len(events), 'attacks_detected': len(detections),
+        'totals': {'security_events': len(events),
+                   'attacks_detected': len(detections) + sum(int(e.get('count') or 0) for e in repeated),
+                   'repeat_copies_counted': sum(int(e.get('count') or 0) for e in repeated),
                    'quarantined': sum(1 for e in detections if e.get('recommended_action') == 'quarantine'),
                    'by_action': dict(Counter(e.get('action') for e in events)),
                    'by_verdict': dict(Counter(e.get('verdict') for e in detections))},
@@ -61,7 +73,8 @@ def summarize(events, chain, since=None):
                       for k, v in sorted(by_sender.items(), key=lambda kv: -kv[1]['detections'])},
         'events': [{k: e.get(k) for k in ('seq', 'event_id', 'timestamp', 'action', 'severity', 'client', 'source',
                                           'verdict', 'recommended_action', 'rule_ids', 'owasp', 'input_sha256',
-                                          'review_id', 'rule_id', 'subject') if e.get(k) is not None}
+                                          'review_id', 'rule_id', 'subject', 'count', 'first_seen', 'last_seen')
+                    if e.get(k) is not None}
                    for e in events],
     }
 

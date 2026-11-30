@@ -151,3 +151,81 @@ def test_event_log_target_order(monkeypatch, tmp_path):
     monkeypatch.delenv('DATABASE_URL')
     monkeypatch.setenv('TRUSTISSUES_EVENT_LOG', path)
     assert event_log_target() == ('file', path)                 # Vercel without a database: nothing better
+
+
+# ------------------------------------------------------------------ signed checkpoints
+KEY = 'checkpoint-key-0123456789abcdef'
+
+
+def _rewrite(path, keep):
+    """Someone with write access rewrites the log and re-hashes it, so the chain alone looks fine."""
+    from app.monitoring.audit import GENESIS, _entry_hash
+    rows = [json.loads(l) for l in open(path)][:keep]
+    prev, out = GENESIS, []
+    for r in rows:
+        r['prev_hash'] = prev
+        r['hash'] = _entry_hash(prev, r)
+        prev = r['hash']
+        out.append(json.dumps(r))
+    with open(path, 'w') as fh:
+        fh.write('\n'.join(out) + '\n')
+
+
+def test_rows_cut_from_the_end_fail_against_a_checkpoint(audit, monkeypatch):
+    monkeypatch.setenv('TRUSTISSUES_AUDIT_ANCHOR_KEY', KEY)
+    for i in range(5):
+        audit.log('test', 'step', n=i)
+    first = audit.verify()
+    assert first['ok'] and first['checkpoints'] == 1          # verify signed the head
+    lines = open(audit.path).read().splitlines()
+    with open(audit.path, 'w') as fh:
+        fh.write('\n'.join(lines[:3]) + '\n')                 # the chain of the first 3 is still valid
+    report = audit.verify()
+    assert not report['ok'] and report['problem'] == 'rows removed after a signed checkpoint'
+
+
+def test_a_rewritten_history_fails_against_a_checkpoint(audit, monkeypatch):
+    monkeypatch.setenv('TRUSTISSUES_AUDIT_ANCHOR_KEY', KEY)
+    for i in range(4):
+        audit.log('detector', 'attack_detected', severity='high', n=i)
+    assert audit.verify()['ok']
+    rows = [json.loads(l) for l in open(audit.path)]
+    rows[1]['severity'] = 'info'                              # hide a detection, then re-hash everything
+    with open(audit.path, 'w') as fh:
+        fh.write('\n'.join(json.dumps(r) for r in rows) + '\n')
+    _rewrite(audit.path, 4)
+    report = audit.verify()
+    assert not report['ok'] and report['problem'] == 'history rewritten before a signed checkpoint'
+
+
+def test_a_forged_checkpoint_is_detected(audit, monkeypatch):
+    monkeypatch.setenv('TRUSTISSUES_AUDIT_ANCHOR_KEY', KEY)
+    audit.log('test', 'one')
+    audit.verify()
+    a = json.loads(open(audit.anchor_path).read())
+    a['hash'] = '0' * 64
+    open(audit.anchor_path, 'w').write(json.dumps(a) + '\n')
+    assert audit.verify()['problem'].startswith('checkpoint signature invalid')
+
+
+def test_checkpoints_are_written_as_the_log_grows(audit, monkeypatch):
+    from app.monitoring.audit import ANCHOR_EVERY
+    monkeypatch.setenv('TRUSTISSUES_AUDIT_ANCHOR_KEY', KEY)
+    for i in range(ANCHOR_EVERY):
+        audit.log('test', 'step', n=i)
+    assert len(open(audit.anchor_path).read().splitlines()) == 1
+    assert audit.verify()['ok']
+
+
+def test_without_a_key_verify_works_as_before(audit, monkeypatch):
+    monkeypatch.delenv('TRUSTISSUES_AUDIT_ANCHOR_KEY', raising=False)
+    monkeypatch.delenv('TRUSTISSUES_ADMIN_TOKEN', raising=False)
+    audit.log('test', 'one')
+    r = audit.verify()
+    assert r['ok'] and r['checkpoints'] is None
+
+
+def test_file_quick_verify_is_a_full_verify(audit):
+    audit.log('test', 'one')
+    r = audit.verify(quick=True)
+    assert r['ok'] and r['mode'] == 'full'

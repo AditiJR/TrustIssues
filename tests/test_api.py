@@ -116,3 +116,12 @@ def test_records_lookup_demo(client, payloads):
     other = client.post('/admin/records/lookup', headers=ADMIN, json={'customer_id': 'C-1', 'transaction_id': 'T-1003'})
     assert other.json()['status'] == 'denied'
     assert client.post('/admin/records/lookup', json={'customer_id': 'C-1', 'transaction_id': 'T-1002'}).status_code == 403
+
+
+def test_lockout_and_canary_events_show_as_detections(client):
+    """Token guessing (lockout, bypass) and a prompt-canary leak belong on the security view."""
+    from app.monitoring.audit import get_audit_log
+    for action in ('admin_locked_out', 'admin_lock_bypassed', 'canary_leak'):
+        get_audit_log().log('rate-limit', action, severity='high', client='ip:203.0.113.9')
+    shown = {e['action'] for e in client.get('/admin/detections', headers=ADMIN).json()}
+    assert {'admin_locked_out', 'admin_lock_bypassed', 'canary_leak'} <= shown
