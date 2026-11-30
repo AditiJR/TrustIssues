@@ -24,6 +24,7 @@ from app.monitoring.audit import get_audit_log, SEVERITIES
 from app.monitoring.behavior import BehaviorMonitor
 from app.monitoring.detection import get_detector
 from app.rag import get_policy_store
+from app.rag.policy_journal import PolicyJournalError
 from app.rag.document_store import KINDS, MAX_FILE_CHARS, DriveError, get_document_store
 from app.records_agent import records_agent
 
@@ -84,6 +85,8 @@ def upload_policy(body: PolicyUpload):
     try:
         return get_policy_store().upload(body.text, title=body.title, doc_name=body.doc_name, uploaded_by='admin',
                                          approve=body.approve)
+    except PolicyJournalError as exc:        # not durable, so not made: try again once the database is back
+        raise HTTPException(status_code=503, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -110,6 +113,8 @@ def download_policy(doc_name: str, version: int):
 def approve_policy(doc_name: str, version: int):
     try:
         return get_policy_store().approve(version, doc_name=doc_name, approved_by='admin')
+    except PolicyJournalError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     except KeyError:
         raise HTTPException(status_code=404, detail='no such policy version')
     except ValueError as exc:
@@ -118,7 +123,11 @@ def approve_policy(doc_name: str, version: int):
 
 @router.post('/policies/{doc_name}/{version}/reject')
 def reject_policy(doc_name: str, version: int):
-    if not get_policy_store().reject(version, doc_name=doc_name, rejected_by='admin'):
+    try:
+        changed = get_policy_store().reject(version, doc_name=doc_name, rejected_by='admin')
+    except PolicyJournalError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    if not changed:
         raise HTTPException(status_code=409, detail='only a pending version can be rejected')
     return {'doc_name': doc_name, 'version': version, 'status': 'rejected'}
 
@@ -149,7 +158,7 @@ def detections(min_severity: Literal[SEVERITIES] = 'low', limit: conint(ge=1, le
     """Security-relevant events, newest last: detections, DLP hits, quarantines, alerts, refused admin calls."""
     actions = {'attack_detected', 'dlp_violation', 'policy_chunk_quarantined', 'security_alert', 'admin_auth_refused',
                'records_access_denied', 'case_store_denied', 'admin_locked_out', 'admin_lock_bypassed', 'canary_leak',
-               'drive_file_quarantined'}
+               'drive_file_quarantined', 'attack_repeated'}
     events = get_audit_log().read(min_severity=min_severity)
     hits = [e for e in events if e.get('action') in actions
             or (isinstance(e.get('detection'), dict) and e['detection'].get('verdict') not in (None, 'clean'))]
@@ -232,6 +241,7 @@ def audit_events(case_id: Optional[str] = None, action: Optional[str] = None, mi
 
 
 @router.get('/events/verify')
-def verify_audit():
-    """Hash-chain check of the event log. Keep the returned 'head' somewhere else to anchor it."""
-    return get_audit_log().verify()
+def verify_audit(mode: Literal['full', 'quick'] = 'full'):
+    """Hash-chain check of the event log, with its signed checkpoints. mode=quick starts at the newest checkpoint
+    (fast on a big log); the default full check re-reads every row."""
+    return get_audit_log().verify(quick=mode == 'quick')

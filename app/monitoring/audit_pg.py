@@ -219,13 +219,46 @@ class PgAuditLog:
             return out[::-1]
         return out[-limit:] if limit else out
 
-    def verify(self):
-        """Recompute the chain from the stored rows, and check the filter columns against each hashed body."""
+    def _quick_start(self):
+        """(seq, hash) of the newest checkpoint to start a quick verify from, or None for a full verify. Every
+        checkpoint must carry a valid signature, or the full verify runs (and reports the problem)."""
+        key = anchor_key()
+        if key is None:
+            return None
+        anchors = [{'seq': r[0], 'hash': r[1], 'at': r[2], 'mac': r[3]} for r in self._conn.execute(
+            'SELECT seq, hash, at, mac FROM event_log_anchors ORDER BY seq').fetchall()]
+        if not anchors or check_anchors(anchors, lambda seq: next((a['hash'] for a in anchors if a['seq'] == seq), None),
+                                        anchors[-1]['seq'], key)[0]:
+            return None
+        return int(anchors[-1]['seq']), anchors[-1]['hash'], len(anchors)
+
+    def verify(self, quick=False):
+        """Recompute the chain from the stored rows, and check the filter columns against each hashed body.
+
+        quick=True starts at the newest signed checkpoint: that row must still hold the hash the checkpoint signed,
+        and every row after it is checked as usual. Rows before it are not re-read, so use it for routine checks
+        (the behaviour monitor), and the full verify (the default) for an investigation."""
         report = {'ok': True, 'entries': 0, 'chained': 0, 'legacy_unchained': 0, 'problem': None, 'line': None,
-                  'head': GENESIS, 'store': 'postgres'}
+                  'head': GENESIS, 'store': 'postgres', 'mode': 'full'}
         prev, expected_seq, hashes = GENESIS, 1, {}
-        rows = self._conn.execute(
-            'SELECT seq, prev_hash, hash, body, action, severity, case_id FROM event_log ORDER BY seq').fetchall()
+        start = self._quick_start() if quick else None
+        if start is not None:
+            first, signed, n_anchors = start
+            head_seq = int(self._conn.execute('SELECT COALESCE(MAX(seq), 0) FROM event_log').fetchone()[0])
+            if head_seq < first:
+                return {**report, 'ok': False, 'mode': 'quick', 'problem': 'rows removed after a signed checkpoint',
+                        'line': first, 'checkpoints': n_anchors}
+            row = self._conn.execute('SELECT prev_hash, hash FROM event_log WHERE seq = ?', (first,)).fetchone()
+            if row is None or bytes(row[1]).hex() != signed:
+                return {**report, 'ok': False, 'mode': 'quick', 'problem': 'history rewritten before a signed checkpoint',
+                        'line': first, 'checkpoints': n_anchors}
+            prev, expected_seq = bytes(row[0]).hex(), first
+            report.update(mode='quick', checked_from=first, entries=first - 1, chained=first - 1)
+            rows = self._conn.execute('SELECT seq, prev_hash, hash, body, action, severity, case_id FROM event_log '
+                                      'WHERE seq >= ? ORDER BY seq', (first,)).fetchall()
+        else:
+            rows = self._conn.execute(
+                'SELECT seq, prev_hash, hash, body, action, severity, case_id FROM event_log ORDER BY seq').fetchall()
         for seq, row_prev, row_hash, body, action, severity, case_id in rows:
             report['entries'] += 1
             if int(seq) != expected_seq:
@@ -246,4 +279,15 @@ class PgAuditLog:
             hashes[int(seq)] = e['hash']
             report['chained'] += 1
         report['head'] = prev
+        if report['mode'] == 'quick':
+            return self._anchor_head(report)
         return self._verify_anchors(report, hashes)
+
+    def _anchor_head(self, report):
+        """After a quick verify: sign the head if it moved on since the last checkpoint."""
+        latest = self._conn.execute('SELECT COALESCE(MAX(seq), 0) FROM event_log_anchors').fetchone()[0]
+        if report['chained'] and int(latest) != report['chained']:
+            with self._lock:
+                self._anchor(report['chained'], report['head'])
+        count = self._conn.execute('SELECT COUNT(*) FROM event_log_anchors').fetchone()[0]
+        return {**report, 'checkpoints': int(count)}

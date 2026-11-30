@@ -250,3 +250,44 @@ def test_postgres_rows_cut_from_the_end_fail_against_a_checkpoint(pg_log, monkey
     assert not report['ok'] and report['problem'] == 'rows removed after a signed checkpoint'
     with pytest.raises(Exception, match='append-only'):
         pg_log._conn.execute('DELETE FROM event_log_anchors')
+
+
+def test_quick_verify_starts_at_the_newest_checkpoint(pg_log, monkeypatch):
+    monkeypatch.setenv('TRUSTISSUES_AUDIT_ANCHOR_KEY', 'checkpoint-key-0123456789abcdef')
+    for i in range(6):
+        pg_log.log('test', 'step', n=i)
+    full = pg_log.verify()
+    assert full['ok'] and full['mode'] == 'full'               # signs the head at seq 6
+    for i in range(3):
+        pg_log.log('test', 'later', n=i)
+    quick = pg_log.verify(quick=True)
+    assert quick['ok'] and quick['mode'] == 'quick' and quick['checked_from'] == 6
+    assert quick['chained'] == 9 and quick['head'] == pg_log.verify()['head']
+
+
+def test_quick_verify_still_catches_changes_after_the_checkpoint_and_a_rewritten_checkpoint_row(pg_log, monkeypatch):
+    monkeypatch.setenv('TRUSTISSUES_AUDIT_ANCHOR_KEY', 'checkpoint-key-0123456789abcdef')
+    for i in range(4):
+        pg_log.log('detector', 'attack_detected', severity='high', n=i)
+    assert pg_log.verify()['ok']                               # checkpoint at seq 4
+    pg_log.log('detector', 'attack_detected', severity='high', n=4)
+    pg_log._conn.execute_script(
+        'ALTER TABLE event_log DISABLE TRIGGER event_log_no_update_delete;'
+        'UPDATE event_log SET severity = 0 WHERE seq = 5;'
+        'ALTER TABLE event_log ENABLE TRIGGER event_log_no_update_delete;')
+    r = pg_log.verify(quick=True)
+    assert not r['ok'] and r['problem'] == 'filter columns do not match the hashed row' and r['line'] == 5
+    pg_log._conn.execute_script(
+        'ALTER TABLE event_log DISABLE TRIGGER event_log_no_update_delete;'
+        "UPDATE event_log SET hash = decode(repeat('00', 32), 'hex') WHERE seq = 4;"
+        'ALTER TABLE event_log ENABLE TRIGGER event_log_no_update_delete;')
+    r = pg_log.verify(quick=True)
+    assert not r['ok'] and r['problem'] == 'history rewritten before a signed checkpoint'
+
+
+def test_quick_verify_without_checkpoints_is_a_full_verify(pg_log, monkeypatch):
+    monkeypatch.delenv('TRUSTISSUES_AUDIT_ANCHOR_KEY', raising=False)
+    monkeypatch.delenv('TRUSTISSUES_ADMIN_TOKEN', raising=False)
+    pg_log.log('test', 'one')
+    r = pg_log.verify(quick=True)
+    assert r['ok'] and r['mode'] == 'full'

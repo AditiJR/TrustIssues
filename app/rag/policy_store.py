@@ -15,10 +15,13 @@ A policy upload never changes the limits. They are code constants (Blake's limit
 """
 import hashlib
 import re
+import threading
+import time
 from datetime import datetime, timezone
 
 from app.monitoring.audit import get_audit_log
 from app.monitoring.detection import Finding, get_detector
+from app.rag.policy_journal import PolicyJournalError
 
 try:   # use Blake's constants once his branch is merged, so there is one source of truth
     from app.controls.limits import PER_TXN_LIMIT_CENTS, WEEKLY_LIMIT_CENTS
@@ -42,7 +45,18 @@ CREATE TABLE IF NOT EXISTS policy_versions(
   uploaded_by TEXT NOT NULL, uploaded_at TEXT NOT NULL, approved_by TEXT, approved_at TEXT,
   chunk_count INTEGER NOT NULL, quarantined_count INTEGER NOT NULL,
   PRIMARY KEY (doc_name, version));
+CREATE TABLE IF NOT EXISTS policy_journal_state(k TEXT PRIMARY KEY, v INTEGER NOT NULL);
 """
+SYNC_EVERY = 2.0      # seconds between journal checks on reads; every change syncs at once
+
+
+def _check_upload(text, doc_name):
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError('policy text is empty')
+    if len(text) > MAX_DOC_CHARS:
+        raise ValueError('policy text is too long')
+    if not _NAME.match(doc_name or ''):
+        raise ValueError('doc_name must be lowercase letters, digits, and : . _ -')
 
 # Amounts a policy can state a limit in (RT-13): $1,000  $1k  US$1000  USD 1000  1000 USD  1,000 dollars,
 # and number words before a currency word: "one thousand dollars", "fifteen hundred USD"
@@ -222,20 +236,123 @@ class PolicyStore:
         self.detector = detector or get_detector()
         self._audit = audit
         self.vs.conn.executescript(SCHEMA)
+        self.journal = None           # app/rag/policy_journal.py, attached by attach_journal()
+        self.journal_broken = False   # one was configured but could not be opened: changes are refused
+        self._applied = 0
+        self._last_sync = 0.0
+        self._quiet = False           # replaying another instance's change: it was logged when it was made
+        self._sync_lock = threading.RLock()
 
     @property
     def audit(self):
         return self._audit or get_audit_log()
 
-    # -------------------------------------------------------------- admin side
+    def _log(self, *args, **kwargs):
+        if not self._quiet:
+            self.audit.log(*args, **kwargs)
+
+    # -------------------------------------------------------------- journal (survives a Vercel restart)
+    def attach_journal(self, journal):
+        """Use a policy journal from now on, and catch up with it. Call after the seed policy is stored."""
+        self.journal = journal
+        row = self.vs.conn.execute("SELECT v FROM policy_journal_state WHERE k = 'applied'").fetchone()
+        self._applied = int(row[0]) if row else 0
+        self.sync(force=True)
+
+    def _refuse_if_broken(self):
+        if self.journal is None and self.journal_broken:
+            raise PolicyJournalError('policy journal unavailable, so the change was not made')
+
+    def sync(self, force=False, own=None):
+        """Apply journal entries this store has not applied yet, in order. Returns {entry id: result}."""
+        if self.journal is None:
+            return {}
+        now = time.monotonic()
+        if not force and now - self._last_sync < SYNC_EVERY:
+            return {}
+        with self._sync_lock:
+            self._last_sync = now
+            try:
+                entries = self.journal.entries(self._applied)
+            except Exception as exc:
+                self.audit.log('policy_store', 'policy_journal_unavailable', severity='high', error=type(exc).__name__)
+                return {}
+            results, replayed = {}, 0
+            for e in entries:
+                self._quiet = e['id'] != own
+                try:
+                    if e['action'] == 'upload':
+                        r = self._apply_upload(e['text'], title=e['title'], doc_name=e['doc_name'],
+                                               uploaded_by=e['actor'], approve=bool(e['approve']))
+                    elif e['action'] == 'approve':
+                        r = self._apply_approve(e['version'], doc_name=e['doc_name'], approved_by=e['actor'])
+                    else:
+                        r = self._apply_reject(e['version'], doc_name=e['doc_name'], rejected_by=e['actor'])
+                except (KeyError, ValueError) as exc:     # e.g. two instances approved the same version
+                    r = exc
+                finally:
+                    self._quiet = False
+                results[e['id']] = r
+                replayed += e['id'] != own
+                self._applied = e['id']
+                self.vs.conn.execute("INSERT INTO policy_journal_state (k, v) VALUES ('applied', ?) "
+                                     "ON CONFLICT (k) DO UPDATE SET v = excluded.v", (e['id'],))
+            if replayed:
+                self.audit.log('policy_store', 'policy_journal_replayed', entries=replayed, applied_through=self._applied)
+            return results
+
+    def _journaled(self, action, doc_name, actor, **fields):
+        self.sync(force=True)
+        jid = self.journal.record(action, doc_name, actor=actor, **fields)
+        result = self.sync(force=True, own=jid).get(jid)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    # -------------------------------------------------------------- admin side (public)
     def upload(self, text, *, title=None, doc_name=DEFAULT_DOC, uploaded_by='admin', approve=True):
-        """Chunk, scan, embed and store a new version. Returns a summary (no policy text)."""
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError('policy text is empty')
-        if len(text) > MAX_DOC_CHARS:
-            raise ValueError('policy text is too long')
-        if not _NAME.match(doc_name or ''):
-            raise ValueError('doc_name must be lowercase letters, digits, and : . _ -')
+        """Chunk, scan, embed and store a new version. With a journal, the change is journaled first."""
+        _check_upload(text, doc_name)
+        self._refuse_if_broken()
+        if self.journal is None:
+            return self._apply_upload(text, title=title, doc_name=doc_name, uploaded_by=uploaded_by, approve=approve)
+        return self._journaled('upload', doc_name, uploaded_by, title=title, text=text, approve=approve)
+
+    def approve(self, version, *, doc_name=DEFAULT_DOC, approved_by='admin'):
+        self._refuse_if_broken()
+        if self.journal is None:
+            return self._apply_approve(version, doc_name=doc_name, approved_by=approved_by)
+        self.sync(force=True)
+        self._check_pending(version, doc_name)          # same errors as before, and nothing journaled
+        self._journaled('approve', doc_name, approved_by, version=version)
+        return self._version_info(version, doc_name=doc_name)
+
+    def reject(self, version, *, doc_name=DEFAULT_DOC, rejected_by='admin'):
+        self._refuse_if_broken()
+        if self.journal is None:
+            return self._apply_reject(version, doc_name=doc_name, rejected_by=rejected_by)
+        self.sync(force=True)
+        row = self.vs.conn.execute('SELECT status FROM policy_versions WHERE doc_name = ? AND version = ?',
+                                   (doc_name, version)).fetchone()
+        if row is None or row[0] != 'pending':
+            self.audit.log('policy_store', 'policy_rejected', rejected_by=rejected_by, doc_name=doc_name,
+                           version=version, changed=False)
+            return False
+        return bool(self._journaled('reject', doc_name, rejected_by, version=version))
+
+    def _check_pending(self, version, doc_name):
+        row = self.vs.conn.execute('SELECT status FROM policy_versions WHERE doc_name = ? AND version = ?',
+                                   (doc_name, version)).fetchone()
+        if row is None:
+            raise KeyError('no such policy version')
+        if row[0] != 'pending':
+            raise ValueError('only a pending version can be approved (this one is %s)' % row[0])
+
+    # -------------------------------------------------------------- admin side (this store)
+
+    def _apply_upload(self, text, *, title=None, doc_name=DEFAULT_DOC, uploaded_by='admin', approve=True):
+        """Chunk, scan, embed and store a new version in this store. Returns a summary (no policy text)."""
+        _check_upload(text, doc_name)
         title = (title or doc_name)[:120]
         sha = hashlib.sha256(text.encode('utf-8')).hexdigest()
         with self.vs._lock:
@@ -257,22 +374,22 @@ class PolicyStore:
                 n += 1
                 if bad:
                     quarantined.append({'chunk_id': chunk_id, 'section': section[:80], 'rule_ids': rule_ids})
-                    self.audit.log('policy_store', 'policy_chunk_quarantined', severity='high', actor_detail=uploaded_by,
+                    self._log('policy_store', 'policy_chunk_quarantined', severity='high', actor_detail=uploaded_by,
                                    doc_name=doc_name, version=version, chunk_id=chunk_id, rule_ids=rule_ids,
                                    findings=[{'rule_id': f.rule_id, 'evidence': f.evidence} for f in findings],
                                    owasp=sorted({o for f in findings for o in f.owasp}))
             self.vs.conn.execute('INSERT INTO policy_versions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                                  (doc_name, version, title, text, sha, 'pending', uploaded_by, _now(), None, None,
                                   n, len(quarantined)))
-        self.audit.log('policy_store', 'policy_uploaded', severity='medium' if quarantined else 'info',
+        self._log('policy_store', 'policy_uploaded', severity='medium' if quarantined else 'info',
                        uploaded_by=uploaded_by, doc_name=doc_name, version=version, sha256=sha, chunks=n,
                        quarantined=len(quarantined))
         if approve:
-            self.approve(version, doc_name=doc_name, approved_by=uploaded_by)
+            self._apply_approve(version, doc_name=doc_name, approved_by=uploaded_by)
         return {'doc_name': doc_name, 'version': version, 'title': title, 'sha256': sha, 'chunks': n,
                 'quarantined': quarantined, 'status': 'approved' if approve else 'pending'}
 
-    def approve(self, version, *, doc_name=DEFAULT_DOC, approved_by='admin'):
+    def _apply_approve(self, version, *, doc_name=DEFAULT_DOC, approved_by='admin'):
         with self.vs._lock:
             row = self.vs.conn.execute('SELECT status FROM policy_versions WHERE doc_name = ? AND version = ?',
                                        (doc_name, version)).fetchone()
@@ -291,21 +408,25 @@ class PolicyStore:
                                                           else hit.metadata.get('status'))
                 if status != hit.metadata.get('status'):
                     self.vs.update(COLLECTION, hit.doc_id, metadata={'status': status})
-        self.audit.log('policy_store', 'policy_approved', approved_by=approved_by, doc_name=doc_name, version=version)
-        return self.version_info(version, doc_name=doc_name)
+        self._log('policy_store', 'policy_approved', approved_by=approved_by, doc_name=doc_name, version=version)
+        return self._version_info(version, doc_name=doc_name)
 
-    def reject(self, version, *, doc_name=DEFAULT_DOC, rejected_by='admin'):
+    def _apply_reject(self, version, *, doc_name=DEFAULT_DOC, rejected_by='admin'):
         with self.vs._lock:
             n = self.vs.conn.execute("UPDATE policy_versions SET status = 'rejected' WHERE doc_name = ? AND version = ? "
                                      "AND status = 'pending'", (doc_name, version)).rowcount
             if n:
                 for hit in self.vs.find(COLLECTION, {'doc_name': doc_name, 'version': version}):
                     self.vs.update(COLLECTION, hit.doc_id, metadata={'status': 'rejected'})
-        self.audit.log('policy_store', 'policy_rejected', rejected_by=rejected_by, doc_name=doc_name, version=version,
+        self._log('policy_store', 'policy_rejected', rejected_by=rejected_by, doc_name=doc_name, version=version,
                        changed=bool(n))
         return bool(n)
 
     def list_versions(self, doc_name=None):
+        self.sync()
+        return self._list_versions(doc_name)
+
+    def _list_versions(self, doc_name=None):
         sql = ('SELECT doc_name, version, title, sha256, status, uploaded_by, uploaded_at, approved_by, approved_at, '
                'chunk_count, quarantined_count FROM policy_versions')
         args = ()
@@ -317,10 +438,15 @@ class PolicyStore:
         return [dict(zip(cols, r)) for r in self.vs.conn.execute(sql + ' ORDER BY doc_name, version', args).fetchall()]
 
     def version_info(self, version, *, doc_name=DEFAULT_DOC):
-        return next((v for v in self.list_versions(doc_name) if v['version'] == version), None)
+        self.sync()
+        return self._version_info(version, doc_name=doc_name)
+
+    def _version_info(self, version, *, doc_name=DEFAULT_DOC):
+        return next((v for v in self._list_versions(doc_name) if v['version'] == version), None)
 
     def get_document(self, version=None, *, doc_name=DEFAULT_DOC):
         """Full text of a version (default: the approved one), for the admin download."""
+        self.sync()
         if version is None:
             row = self.vs.conn.execute("SELECT version, title, text, status FROM policy_versions WHERE doc_name = ? "
                                        "AND status = 'approved'", (doc_name,)).fetchone()
@@ -330,6 +456,7 @@ class PolicyStore:
         return dict(zip(['version', 'title', 'text', 'status'], row)) if row else None
 
     def quarantined_chunks(self):
+        self.sync()
         return [{'chunk_id': h.doc_id, 'doc_name': h.metadata.get('doc_name'), 'version': h.metadata.get('version'),
                  'section': h.metadata.get('section'), 'rule_ids': h.metadata.get('rule_ids')}
                 for h in self.vs.find(COLLECTION, {'quarantined': True})]
@@ -338,6 +465,7 @@ class PolicyStore:
     def retrieve(self, query, *, k=3, min_score=0.05, case_id=None, actor='retriever'):
         """Top passages from approved, non-quarantined chunks. Each one is scanned again on the way out
         (defence in depth: catches a chunk written straight into the DB, or a rule added later)."""
+        self.sync()
         hits = self.vs.query(COLLECTION, query, k=k + 3, min_score=min_score,
                              where={'status': 'approved', 'quarantined': False})
         kept, dropped = [], []

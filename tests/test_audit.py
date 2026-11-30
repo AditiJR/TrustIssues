@@ -223,3 +223,9 @@ def test_without_a_key_verify_works_as_before(audit, monkeypatch):
     audit.log('test', 'one')
     r = audit.verify()
     assert r['ok'] and r['checkpoints'] is None
+
+
+def test_file_quick_verify_is_a_full_verify(audit):
+    audit.log('test', 'one')
+    r = audit.verify(quick=True)
+    assert r['ok'] and r['mode'] == 'full'

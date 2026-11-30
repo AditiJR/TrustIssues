@@ -290,13 +290,14 @@ class AuditLog:
                 out.append(e)
         return out[-limit:] if limit else out
 
-    def verify(self):
-        """Check the hash chain.
+    def verify(self, quick=False):
+        """Check the hash chain. quick is accepted for the same interface as the Postgres store; the file is always
+        checked in full (it is the local store, and reading it is cheap).
 
         Lines written by the original starter code have no hash. They are allowed only before the
         first chained line. Returns ok plus where the first problem is, so an investigator can look."""
         report = {'ok': True, 'entries': 0, 'chained': 0, 'legacy_unchained': 0, 'problem': None, 'line': None,
-                  'head': GENESIS}
+                  'head': GENESIS, 'mode': 'full'}
         hashes = {}
         if not os.path.exists(self.path):
             return self._verify_anchors(report, hashes)        # a deleted log fails against its checkpoints

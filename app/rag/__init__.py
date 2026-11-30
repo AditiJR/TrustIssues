@@ -14,6 +14,7 @@ import os
 import threading
 
 from app.rag.customer_store import CustomerStore
+from app.rag.policy_journal import journal_from_env, journal_target
 from app.rag.policy_store import PolicyStore
 from app.rag.vectorstore import VectorStore
 
@@ -57,11 +58,26 @@ def build(path=None, *, seed_data=True, detector=None, audit=None, source=None):
     return vs, ps, cs
 
 
+def _attach_journal(ps):
+    """Policy changes go to the journal in Postgres, so they outlive this instance (app/rag/policy_journal.py).
+    If one is configured but cannot be opened, the store refuses changes instead of losing them on a restart."""
+    try:
+        journal = journal_from_env()
+        if journal is not None:
+            ps.attach_journal(journal)
+    except Exception as exc:
+        ps.journal_broken = True
+        ps.audit.log('policy_store', 'policy_journal_unavailable', severity='high', error=type(exc).__name__)
+
+
 def _get():
     path = os.environ.get('TRUSTISSUES_RAG_DB') or DEFAULT_DB
+    key = (path, journal_target())
     with _lock:
-        if _state.get('path') != path:
-            _state.update(zip(('vs', 'ps', 'cs'), build(path)), path=path)
+        if _state.get('key') != key:
+            vs, ps, cs = build(path)
+            _attach_journal(ps)
+            _state.update(vs=vs, ps=ps, cs=cs, path=path, key=key)
         return _state
 
 
