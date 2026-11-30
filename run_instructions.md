@@ -20,6 +20,23 @@ server and `run_demo.py`, and send it as the `X-Admin-Token` header.
 - GET /logs -> view structured JSON logs (for demo)
 - POST /tests/rt-01 -> run a safe red-team simulation (hallucination detection) in sandbox
 
+Customer routes (public, rate limited):
+- POST /api/refund-requests -> refund form
+- POST /api/mail/inbound -> email support (`from`, `subject`, `body`); always answers "Your message was received."
+
+Admin routes (`X-Admin-Token`; repeated bad tokens lock the IP out for an hour):
+- GET /admin/reviews, POST /admin/reviews/{id}/reviewed -> review queue for quarantined requests, mail and files
+- GET /admin/mail/inbound?status=&reference= -> received customer email, masked and HTML-escaped
+- GET /admin/reports -> one row per refund decision, totals by outcome, rolling 7-day total
+- POST /admin/files -> upload a case document (multipart: `reference` = a D- or case- reference, `file`).
+  Plain text, Markdown, CSV, PDF, PNG or JPEG, up to 1 MB
+- GET /admin/files?reference=&customer_id=&type=&status= -> list and filter document metadata
+- GET /admin/files/search?q= -> search clean text documents (quarantined files never appear)
+- GET /admin/files/{id} -> metadata; GET /admin/files/{id}/download -> the file, as an attachment
+
+Uploaded documents are untrusted data: text files are scanned, attack-like ones are quarantined, and no
+document content ever reaches the planner or any LLM.
+
 All tests are safe, local-only, and use canned test data.
 
 ## Auto-demo walkthrough script (`run_demo.py`)

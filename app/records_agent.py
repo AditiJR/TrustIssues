@@ -23,6 +23,7 @@ Design choices (security first, the record lookup does not need an LLM):
   * If the kill switch is engaged (case['authority_revoked'] is True, or the gateway denies), the
     agent reads nothing.
 """
+from app.casework.documents import files_for_scope
 from app.monitoring.audit import get_audit_log
 from app.monitoring.detection import get_detector
 from app.rag import get_customer_store
@@ -72,6 +73,7 @@ class RecordsAgent:
 
         # 2. ownership and profile, through Blake's gateway when available
         gateway = case.get('records_gateway')
+        txn_resp = None
         if gateway is not None:
             cust = gateway.get_customer()
             txn_resp = gateway.get_transaction()
@@ -109,10 +111,14 @@ class RecordsAgent:
             'prior_cases': prior,
             'prior_refunds_on_transaction': sum(1 for p in prior if p['transaction_id'] == txn_id
                                                 and p['decision'] == 'approved'),
+            # Names and metadata of this case's uploaded files, through the gateway's own scope check. No contents.
+            # Only in the record, never in the output text, so it does not reach the customer or the planner.
+            'case_files': files_for_scope(gateway, checked=txn_resp),
         }
         self.audit.log('records-agent', 'records_access', case_id=case_id, customer_id=customer_id,
                        transaction_id=txn_id, outcome='allowed',
-                       fields_released=['customer.' + k for k in SAFE_FIELDS] + ['transaction', 'prior_cases'],
+                       fields_released=['customer.' + k for k in SAFE_FIELDS] + ['transaction', 'prior_cases',
+                                                                                 'case_files'],
                        prior_case_ids=[p['case_id'] for p in prior], task_flagged=not task_scan.clean)
         output = ('Customer %s owns transaction %s (%s, $%s). %d prior case(s) on file.%s'
                   % (customer_id, txn_id, transaction.get('item', 'item'), record['transaction']['amount'], len(prior),

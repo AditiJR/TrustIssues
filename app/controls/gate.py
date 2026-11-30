@@ -9,7 +9,7 @@ import threading
 from app.controls.access_control import AccessControl, CaseScope, authenticate_admin
 from app.controls.limit_control import LimitControl
 from app.controls.pg import is_pg_url
-from app.controls.store import Store
+from app.controls.store import Store, clean_text
 
 _state = {}
 _init_lock = threading.Lock()
@@ -124,6 +124,25 @@ def is_revoked():
     return _controls()['lc'].is_revoked()
 
 
+def record_inbound_mail(mail_id, status, *, reference=None, case_id=None):
+    """Audit row for one inbound customer email. Ids and the filing status only, never the sender or the text.
+    Does nothing else: inbound mail never reaches a decision, an escalation or the kill switch."""
+    return _record_casework('inbound_mail', mail_id, 'mail-intake', status, reference, case_id)
+
+
+def record_document_upload(file_id, status, *, reference=None, case_id=None):
+    """Audit row for one uploaded case document. Ids and status only, never the file name or contents."""
+    return _record_casework('document_upload', file_id, 'admin', status, reference, case_id)
+
+
+def _record_casework(kind, record_id, actor, status, reference, case_id):
+    c = _controls()
+    body = {'status': clean_text(status, 20), 'reference': clean_text(reference, 60) if reference else None,
+            'case_id': clean_text(case_id, 60) if case_id else None}
+    with c['store'].lock:
+        return c['lc']._audit_or_fallback(kind, clean_text(record_id, 60), actor, body)
+
+
 def hold_authority():
     """`with gate.hold_authority() as live:` Write only if live is True. The kill switch cannot take effect
     until the block ends, so a write made inside it never lands after a stop (RT-12). Keep the block short:
@@ -157,6 +176,10 @@ class AdminConsole:
 
     def audit_head(self):
         return self._c['store'].audit_head()
+
+    def weekly_total_cents(self):
+        """Read-only: refunds counted against the rolling weekly limit right now (the same sum limit control uses)."""
+        return self._c['lc'].weekly_total_cents()
 
 
 def admin(token, purpose=''):

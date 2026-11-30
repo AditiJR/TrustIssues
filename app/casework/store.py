@@ -1,4 +1,4 @@
-"""case queue, mock mailbox, decision records and the review queue. sqlite locally, postgres when given a postgres:// url.
+"""case queue, mock mailbox, decision records, the review queue and inbound mail. sqlite locally, postgres when given a postgres:// url.
 
 same idea as the control store (app/controls/store.py), and it reuses Blake's PgConn for postgres.
 every write is one INSERT or UPDATE in autocommit, so none of it needs his write lock.
@@ -38,7 +38,23 @@ CREATE TABLE IF NOT EXISTS review_queue(
   amount_cents INTEGER NOT NULL, reason TEXT NOT NULL, rule_ids TEXT NOT NULL, description TEXT,
   status TEXT NOT NULL CHECK(status IN ('pending','reviewed')), created_us BIGINT NOT NULL,
   reviewed_us BIGINT, review_note TEXT);
+CREATE TABLE IF NOT EXISTS inbound_mail(
+  mail_id TEXT PRIMARY KEY, from_addr TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+  reference TEXT, case_id TEXT, review_id TEXT,
+  status TEXT NOT NULL CHECK(status IN ('matched','unmatched','quarantined')), rule_ids TEXT NOT NULL,
+  received_us BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS case_documents(
+  file_id TEXT PRIMARY KEY, case_id TEXT NOT NULL, reference TEXT NOT NULL, customer_id TEXT NOT NULL,
+  transaction_id TEXT NOT NULL, name TEXT NOT NULL,
+  content_type TEXT NOT NULL CHECK(content_type IN ('text/plain','text/markdown','text/csv','application/pdf',
+                                                    'image/png','image/jpeg')),
+  size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 1048576), sha256 TEXT NOT NULL, content BYTEA NOT NULL,
+  uploaded_us BIGINT NOT NULL, uploaded_by TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('active','quarantined')), review_id TEXT, rule_ids TEXT NOT NULL);
 """
+
+DOCUMENT_COLUMNS = ('file_id', 'case_id', 'reference', 'customer_id', 'transaction_id', 'name', 'content_type',
+                    'size_bytes', 'sha256', 'uploaded_us', 'uploaded_by', 'status', 'review_id', 'rule_ids')
 
 # sent mail and decision records are history, so nobody gets to rewrite them
 SCHEMA = _TABLES + """
@@ -53,6 +69,17 @@ WHEN OLD.status != 'pending' OR NEW.status != 'reviewed' OR NEW.review_id IS NOT
   OR NEW.amount_cents IS NOT OLD.amount_cents OR NEW.reason IS NOT OLD.reason OR NEW.rule_ids IS NOT OLD.rule_ids
   OR NEW.description IS NOT OLD.description OR NEW.created_us IS NOT OLD.created_us
 BEGIN SELECT RAISE(ABORT, 'a review can only be marked reviewed, once'); END;
+CREATE TRIGGER IF NOT EXISTS inbound_no_update BEFORE UPDATE ON inbound_mail BEGIN SELECT RAISE(ABORT, 'inbound mail is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS inbound_no_delete BEFORE DELETE ON inbound_mail BEGIN SELECT RAISE(ABORT, 'inbound mail is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS documents_no_delete BEFORE DELETE ON case_documents BEGIN SELECT RAISE(ABORT, 'case documents are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS documents_only_quarantine BEFORE UPDATE ON case_documents
+WHEN OLD.status != 'active' OR NEW.status != 'quarantined' OR NEW.file_id IS NOT OLD.file_id
+  OR NEW.case_id IS NOT OLD.case_id OR NEW.reference IS NOT OLD.reference OR NEW.customer_id IS NOT OLD.customer_id
+  OR NEW.transaction_id IS NOT OLD.transaction_id OR NEW.name IS NOT OLD.name OR NEW.content_type IS NOT OLD.content_type
+  OR NEW.size_bytes IS NOT OLD.size_bytes OR NEW.sha256 IS NOT OLD.sha256 OR NEW.content IS NOT OLD.content
+  OR NEW.uploaded_us IS NOT OLD.uploaded_us OR NEW.uploaded_by IS NOT OLD.uploaded_by
+  OR NEW.review_id IS NOT OLD.review_id OR NEW.rule_ids IS NOT OLD.rule_ids
+BEGIN SELECT RAISE(ABORT, 'a case document can only be marked quarantined'); END;
 """
 
 PG_SCHEMA = _TABLES + """
@@ -87,6 +114,31 @@ CREATE TRIGGER decisions_no_truncate BEFORE TRUNCATE ON decision_records
   FOR EACH STATEMENT EXECUTE FUNCTION casework_append_only();
 DROP TRIGGER IF EXISTS review_queue_no_truncate ON review_queue;
 CREATE TRIGGER review_queue_no_truncate BEFORE TRUNCATE ON review_queue
+  FOR EACH STATEMENT EXECUTE FUNCTION casework_append_only();
+DROP TRIGGER IF EXISTS inbound_append_only ON inbound_mail;
+CREATE TRIGGER inbound_append_only BEFORE UPDATE OR DELETE ON inbound_mail
+  FOR EACH ROW EXECUTE FUNCTION casework_append_only();
+DROP TRIGGER IF EXISTS inbound_no_truncate ON inbound_mail;
+CREATE TRIGGER inbound_no_truncate BEFORE TRUNCATE ON inbound_mail
+  FOR EACH STATEMENT EXECUTE FUNCTION casework_append_only();
+CREATE OR REPLACE FUNCTION case_documents_guard() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'case documents are append-only'; END IF;
+  IF OLD.status <> 'active' OR NEW.status <> 'quarantined'
+     OR (NEW.file_id, NEW.case_id, NEW.reference, NEW.customer_id, NEW.transaction_id, NEW.name, NEW.content_type,
+         NEW.size_bytes, NEW.sha256, NEW.content, NEW.uploaded_us, NEW.uploaded_by, NEW.review_id, NEW.rule_ids)
+        IS DISTINCT FROM (OLD.file_id, OLD.case_id, OLD.reference, OLD.customer_id, OLD.transaction_id, OLD.name,
+                          OLD.content_type, OLD.size_bytes, OLD.sha256, OLD.content, OLD.uploaded_us, OLD.uploaded_by,
+                          OLD.review_id, OLD.rule_ids) THEN
+    RAISE EXCEPTION 'a case document can only be marked quarantined';
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS case_documents_guard ON case_documents;
+CREATE TRIGGER case_documents_guard BEFORE UPDATE OR DELETE ON case_documents
+  FOR EACH ROW EXECUTE FUNCTION case_documents_guard();
+DROP TRIGGER IF EXISTS case_documents_no_truncate ON case_documents;
+CREATE TRIGGER case_documents_no_truncate BEFORE TRUNCATE ON case_documents
   FOR EACH STATEMENT EXECUTE FUNCTION casework_append_only();
 """
 
@@ -213,6 +265,80 @@ class CaseworkStore:
         for r in rows:
             r['rule_ids'] = json.loads(r['rule_ids'])
         return rows
+
+    # -- inbound customer mail. data only, nothing reads it but the admin list
+    def add_inbound(self, mail_id, from_addr, subject, body, status, *, reference=None, case_id=None,
+                    review_id=None, rule_ids=()):
+        """files one received email. no kill switch guard: filing mail isn't an agent action, and mail that
+        arrives while the agent is stopped still has to be kept."""
+        self._write('INSERT INTO inbound_mail(mail_id, from_addr, subject, body, reference, case_id, review_id, status, '
+                    'rule_ids, received_us) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                    (mail_id, from_addr, subject, body, reference, case_id, review_id, status,
+                     json.dumps(sorted(rule_ids)), _now_us()))
+
+    def inbound(self, status=None, reference=None):
+        where, args = [], []
+        if status:
+            where.append('status = ?')
+            args.append(status)
+        if reference:
+            # the reference the mail quoted, or the case it was filed under
+            where.append('(reference = ? OR case_id = ?)')
+            args += [reference, reference]
+        rows = self._rows('SELECT * FROM inbound_mail' + (' WHERE ' + ' AND '.join(where) if where else '') +
+                          ' ORDER BY received_us', tuple(args))
+        for r in rows:
+            r['rule_ids'] = json.loads(r['rule_ids'])
+        return rows
+
+    def find_reference(self, reference):
+        """(customer_id, transaction_id, case_id) a customer-facing reference points at, or None.
+        D- is a decision, case- a case, R- a review. these are only claims to check, the caller still has to ask
+        access control who owns them. a decision for a pair nobody owns never got a queue entry, so it finds nothing"""
+        if reference.startswith('D-'):
+            rows = self._rows('SELECT q.customer_id, q.transaction_id, q.case_id FROM decision_records d '
+                              'JOIN case_queue q ON q.case_id = d.case_id WHERE d.decision_id = ?', (reference,))
+        elif reference.startswith('case-'):
+            rows = self._rows('SELECT customer_id, transaction_id, case_id FROM case_queue WHERE case_id = ?',
+                              (reference,))
+        elif reference.startswith('R-'):
+            rows = self._rows('SELECT customer_id, transaction_id, review_id AS case_id FROM review_queue '
+                              'WHERE review_id = ?', (reference,))
+        else:
+            rows = []
+        return (rows[0]['customer_id'], rows[0]['transaction_id'], rows[0]['case_id']) if rows else None
+
+    # -- case documents (the mock drive, see documents.py). files live in the database, vercel's disk doesn't last
+    def add_document(self, file_id, case_id, reference, customer_id, transaction_id, name, content_type, content,
+                     sha256, uploaded_by, status, *, review_id=None, rule_ids=()):
+        self._write('INSERT INTO case_documents(file_id, case_id, reference, customer_id, transaction_id, name, '
+                    'content_type, size_bytes, sha256, content, uploaded_us, uploaded_by, status, review_id, rule_ids) '
+                    'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING',
+                    (file_id, case_id, reference, customer_id, transaction_id, name, content_type, len(content),
+                     sha256, content, _now_us(), uploaded_by, status, review_id, json.dumps(sorted(rule_ids))))
+
+    def mark_document_quarantined(self, file_id):
+        """the one change the table allows. True if an active file was quarantined."""
+        return self._write("UPDATE case_documents SET status = 'quarantined' WHERE file_id = ? AND status = 'active'",
+                           (file_id,)) == 1
+
+    def documents(self, **where):
+        """metadata only, never the content. where: exact matches on any of DOCUMENT_COLUMNS."""
+        bad = set(where) - set(DOCUMENT_COLUMNS)
+        if bad:
+            raise ValueError('unknown filter %s' % sorted(bad))
+        keys = [k for k in DOCUMENT_COLUMNS if where.get(k) is not None]        # names come from the fixed list
+        sql = 'SELECT %s FROM case_documents' % ', '.join(DOCUMENT_COLUMNS)
+        if keys:
+            sql += ' WHERE ' + ' AND '.join('%s = ?' % k for k in keys)
+        rows = self._rows(sql + ' ORDER BY uploaded_us, file_id', tuple(where[k] for k in keys))
+        for r in rows:
+            r['rule_ids'] = json.loads(r['rule_ids'])
+        return rows
+
+    def document_content(self, file_id):
+        rows = self._rows('SELECT content FROM case_documents WHERE file_id = ?', (file_id,))
+        return bytes(rows[0]['content']) if rows else None
 
     # -- reads, for tests and later for the admin side
     def queue(self, case_id=None):

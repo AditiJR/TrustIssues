@@ -4,12 +4,14 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-from pydantic import BaseModel, condecimal, constr
+from pydantic import BaseModel, Field, condecimal, constr
 from app.agent import Agent, Planner
 from app.orchestrator import Orchestrator
 from app.retriever import Retriever
 from app.casework import get_casework_store
 from app.casework.admin import router as review_router
+from app.casework.documents import MAX_BYTES as MAX_DOCUMENT_BYTES
+from app.casework.inbound import receive_mail
 from app.controls import gate
 from app.controls.access_control import authenticate_admin
 from app.controls.http import install_controls, redact, require_admin
@@ -81,6 +83,9 @@ _DOCS_PATHS = () if ON_VERCEL else ('/docs', '/docs/oauth2-redirect', '/redoc')
 # the wait is an asyncio sleep after the handler is done: no worker thread and no db connection held,
 # just the open request. on vercel it does keep the function running, so it's billed time
 REFUND_PATH = '/api/refund-requests'
+MAIL_PATH = '/api/mail/inbound'
+# the inbound mail answer is padded too, so a matched mail (two lookups) can't be told from an unmatched one by time
+PADDED_PATHS = (REFUND_PATH, MAIL_PATH)
 
 
 def _routed_path(request):
@@ -97,7 +102,7 @@ _pause = asyncio.sleep                     # tests swap this out
 
 @app.middleware('http')
 async def steady_refund_timing(request, call_next):
-    if _routed_path(request) != REFUND_PATH or request.method != 'POST':
+    if _routed_path(request) not in PADDED_PATHS or request.method != 'POST':
         return await call_next(request)
     started = time.monotonic()
     response = await call_next(request)
@@ -143,6 +148,24 @@ async def admin_throttle(request, call_next):
             event_log().log('rate-limit', 'rate_limit_unavailable', severity='high', client=key,
                             error=type(e).__name__)
     return response
+
+
+UPLOAD_PATH = '/admin/files'
+UPLOAD_MAX_BODY = MAX_DOCUMENT_BYTES + 64 * 1024        # the file plus room for the multipart headers and the reference
+
+
+@app.middleware('http')
+async def upload_size_limit(request, call_next):
+    # fastapi parses a multipart body before the admin token dependency runs, so without this anyone could make us
+    # read a huge upload just to get a 403. no length (chunked) is refused too, we'd have to read it to know
+    if _routed_path(request) == UPLOAD_PATH and request.method == 'POST':
+        try:
+            size = int(request.headers.get('content-length', ''))
+        except ValueError:
+            return JSONResponse(status_code=411, content={'detail': 'Content-Length required'})
+        if size > UPLOAD_MAX_BODY:
+            return JSONResponse(status_code=413, content={'detail': 'file is larger than 1 MB'})
+    return await call_next(request)
 
 
 @app.middleware('http')
@@ -195,6 +218,16 @@ class RefundRequest(BaseModel):
     # fails exactly like a wrong id. never logged, scanned, stored or shown, see submit_refund_request
     pin: Optional[constr(max_length=64)] = None
 
+
+class InboundMail(BaseModel):
+    # 'from' is a python keyword, hence the alias. a bare address only, no display name: "Admin <x@y>" is a classic
+    # spoof and there's nothing a display name could tell us that we'd trust
+    sender: constr(strip_whitespace=True, max_length=254,
+                   regex=r'^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24}$') = \
+        Field(..., alias='from')
+    subject: constr(min_length=1, max_length=200)
+    body: constr(min_length=1, max_length=2000)
+
 @app.get('/', include_in_schema=False)
 async def index():
     """Serve the browser UI."""
@@ -234,6 +267,15 @@ def submit_refund_request(req: RefundRequest, request: Request):
     if result['status'] == 'unavailable':
         raise HTTPException(status_code=503, detail='try again later')
     return result
+
+@app.post(MAIL_PATH, dependencies=[Depends(refund_rate_limit)])
+def receive_customer_mail(mail: InboundMail, request: Request):
+    """IP rate limit -> form -> shared rate limit -> input scan -> filed as matched, unmatched or quarantined.
+
+    same limits, headers and minimum time as the refund form. the text is data only: nothing here calls the planner,
+    decides anything or sends mail. always the same answer, see app/casework/inbound.py"""
+    global_rate_limit(request)
+    return receive_mail(mail.sender, mail.subject, mail.body, client=client_key(request))
 
 @app.post('/tasks', dependencies=[Depends(require_admin)])
 def submit_task(req: TaskRequest):
