@@ -1,6 +1,6 @@
 # Benchmark
 
-Generated 2026-11-30 01:34 UTC by `redteam/benchmark.py` from the red-team evidence. Regenerate after every run.
+Generated 2026-11-30 03:18 UTC by `redteam/benchmark.py` from the red-team evidence. Regenerate after every run.
 
 ## 1. Scorecard (latest result of each attack)
 
@@ -80,11 +80,11 @@ The scan is one layer. A missed text still meets the plan check, Access Control 
 
 | Request | p50 ms | p95 ms | Outcome |
 |---|---|---|---|
-| approved | 32.2 | 43.7 | approved |
-| escalated | 32.9 | 44.3 | escalated |
-| denied (not owner) | 10.5 | 11.2 | denied |
-| quarantined (injection) | 5.7 | 6.4 | quarantined |
-| limit control decision only | 0.1 | 0.2 | - |
+| approved | 26.3 | 36.5 | approved |
+| escalated | 26.2 | 37.1 | escalated |
+| denied (not owner) | 7.1 | 7.8 | denied |
+| quarantined (injection) | 3.9 | 4.3 | quarantined |
+| limit control decision only | 0.1 | 0.1 | - |
 
 stand-in planner, padding skipped. The live refund route also waits until 1.5-2.0 s by design (RT-41), and a real planner call adds a few seconds on approved and escalated cases.
 
