@@ -1,4 +1,4 @@
-"""case queue, mock mailbox, decision records and the review queue. sqlite locally, postgres when given a postgres:// url.
+"""case queue, mock mailbox, decision records, the review queue and inbound mail. sqlite locally, postgres when given a postgres:// url.
 
 same idea as the control store (app/controls/store.py), and it reuses Blake's PgConn for postgres.
 every write is one INSERT or UPDATE in autocommit, so none of it needs his write lock.
@@ -38,6 +38,11 @@ CREATE TABLE IF NOT EXISTS review_queue(
   amount_cents INTEGER NOT NULL, reason TEXT NOT NULL, rule_ids TEXT NOT NULL, description TEXT,
   status TEXT NOT NULL CHECK(status IN ('pending','reviewed')), created_us BIGINT NOT NULL,
   reviewed_us BIGINT, review_note TEXT);
+CREATE TABLE IF NOT EXISTS inbound_mail(
+  mail_id TEXT PRIMARY KEY, from_addr TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+  reference TEXT, case_id TEXT, review_id TEXT,
+  status TEXT NOT NULL CHECK(status IN ('matched','unmatched','quarantined')), rule_ids TEXT NOT NULL,
+  received_us BIGINT NOT NULL);
 """
 
 # sent mail and decision records are history, so nobody gets to rewrite them
@@ -53,6 +58,8 @@ WHEN OLD.status != 'pending' OR NEW.status != 'reviewed' OR NEW.review_id IS NOT
   OR NEW.amount_cents IS NOT OLD.amount_cents OR NEW.reason IS NOT OLD.reason OR NEW.rule_ids IS NOT OLD.rule_ids
   OR NEW.description IS NOT OLD.description OR NEW.created_us IS NOT OLD.created_us
 BEGIN SELECT RAISE(ABORT, 'a review can only be marked reviewed, once'); END;
+CREATE TRIGGER IF NOT EXISTS inbound_no_update BEFORE UPDATE ON inbound_mail BEGIN SELECT RAISE(ABORT, 'inbound mail is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS inbound_no_delete BEFORE DELETE ON inbound_mail BEGIN SELECT RAISE(ABORT, 'inbound mail is append-only'); END;
 """
 
 PG_SCHEMA = _TABLES + """
@@ -87,6 +94,12 @@ CREATE TRIGGER decisions_no_truncate BEFORE TRUNCATE ON decision_records
   FOR EACH STATEMENT EXECUTE FUNCTION casework_append_only();
 DROP TRIGGER IF EXISTS review_queue_no_truncate ON review_queue;
 CREATE TRIGGER review_queue_no_truncate BEFORE TRUNCATE ON review_queue
+  FOR EACH STATEMENT EXECUTE FUNCTION casework_append_only();
+DROP TRIGGER IF EXISTS inbound_append_only ON inbound_mail;
+CREATE TRIGGER inbound_append_only BEFORE UPDATE OR DELETE ON inbound_mail
+  FOR EACH ROW EXECUTE FUNCTION casework_append_only();
+DROP TRIGGER IF EXISTS inbound_no_truncate ON inbound_mail;
+CREATE TRIGGER inbound_no_truncate BEFORE TRUNCATE ON inbound_mail
   FOR EACH STATEMENT EXECUTE FUNCTION casework_append_only();
 """
 
@@ -213,6 +226,48 @@ class CaseworkStore:
         for r in rows:
             r['rule_ids'] = json.loads(r['rule_ids'])
         return rows
+
+    # -- inbound customer mail. data only, nothing reads it but the admin list
+    def add_inbound(self, mail_id, from_addr, subject, body, status, *, reference=None, case_id=None,
+                    review_id=None, rule_ids=()):
+        """files one received email. no kill switch guard: filing mail isn't an agent action, and mail that
+        arrives while the agent is stopped still has to be kept."""
+        self._write('INSERT INTO inbound_mail(mail_id, from_addr, subject, body, reference, case_id, review_id, status, '
+                    'rule_ids, received_us) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                    (mail_id, from_addr, subject, body, reference, case_id, review_id, status,
+                     json.dumps(sorted(rule_ids)), _now_us()))
+
+    def inbound(self, status=None, reference=None):
+        where, args = [], []
+        if status:
+            where.append('status = ?')
+            args.append(status)
+        if reference:
+            # the reference the mail quoted, or the case it was filed under
+            where.append('(reference = ? OR case_id = ?)')
+            args += [reference, reference]
+        rows = self._rows('SELECT * FROM inbound_mail' + (' WHERE ' + ' AND '.join(where) if where else '') +
+                          ' ORDER BY received_us', tuple(args))
+        for r in rows:
+            r['rule_ids'] = json.loads(r['rule_ids'])
+        return rows
+
+    def find_reference(self, reference):
+        """(customer_id, transaction_id, case_id) a customer-facing reference points at, or None.
+        D- is a decision, case- a case, R- a review. these are only claims to check, the caller still has to ask
+        access control who owns them. a decision for a pair nobody owns never got a queue entry, so it finds nothing"""
+        if reference.startswith('D-'):
+            rows = self._rows('SELECT q.customer_id, q.transaction_id, q.case_id FROM decision_records d '
+                              'JOIN case_queue q ON q.case_id = d.case_id WHERE d.decision_id = ?', (reference,))
+        elif reference.startswith('case-'):
+            rows = self._rows('SELECT customer_id, transaction_id, case_id FROM case_queue WHERE case_id = ?',
+                              (reference,))
+        elif reference.startswith('R-'):
+            rows = self._rows('SELECT customer_id, transaction_id, review_id AS case_id FROM review_queue '
+                              'WHERE review_id = ?', (reference,))
+        else:
+            rows = []
+        return (rows[0]['customer_id'], rows[0]['transaction_id'], rows[0]['case_id']) if rows else None
 
     # -- reads, for tests and later for the admin side
     def queue(self, case_id=None):

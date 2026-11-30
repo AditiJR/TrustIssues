@@ -127,26 +127,35 @@
     button:focus-visible { outline: 2px solid var(--choc); outline-offset: 3px; }
     button:disabled { opacity: 0.55; cursor: default; }
     /* Result states differ by treatment, not only by colour: the decision is also written out in words. */
-    #result {
+    .result {
       margin-top: 28px;
       padding: 20px 22px;
       border-radius: 14px;
       font-size: 15px;
       line-height: 1.5;
     }
-    #result > div:first-child { font-family: var(--serif); font-size: 21px; line-height: 1.2; margin-bottom: 6px; }
-    #result.ok { background: var(--choc); color: var(--butter); }
-    #result.pending { background: var(--butter); color: var(--choc); border: 1px solid rgba(67, 47, 46, 0.3); }
-    #result.error { background: var(--blue-soft); color: var(--choc); border: 1.5px solid var(--choc); }
-    #result .meta { margin-top: 6px; font-size: 13px; opacity: 0.8; }
-    #result ol {
+    .result > div:first-child { font-family: var(--serif); font-size: 21px; line-height: 1.2; margin-bottom: 6px; }
+    .result.ok { background: var(--choc); color: var(--butter); }
+    .result.pending { background: var(--butter); color: var(--choc); border: 1px solid rgba(67, 47, 46, 0.3); }
+    .result.error { background: var(--blue-soft); color: var(--choc); border: 1.5px solid var(--choc); }
+    .result .meta { margin-top: 6px; font-size: 13px; opacity: 0.8; }
+    .result ol {
       margin: 16px 0 0;
       padding: 14px 0 0 20px;
       border-top: 1px solid color-mix(in srgb, currentColor 28%, transparent);
       font-size: 13px;
     }
-    #result li { margin-top: 8px; }
-    #result .agent { font-weight: 600; text-transform: capitalize; }
+    .result li { margin-top: 8px; }
+    .result .agent { font-weight: 600; text-transform: capitalize; }
+    h2 {
+      margin: 0 0 8px;
+      font-family: var(--serif);
+      font-weight: 800;
+      font-size: 26px;
+      line-height: 1.15;
+    }
+    .support { margin-top: 48px; padding-top: 32px; border-top: 1px solid var(--line); }
+    .support p { margin: 0 0 24px; font-size: 14px; color: var(--choc-soft); }
     @media (max-width: 520px) {
       .site-header { padding: 40px 16px 24px; }
       main { margin: 0 16px 40px; padding: 28px 22px 32px; border-radius: 16px; }
@@ -197,7 +206,25 @@
       <button type="submit">Submit request</button>
     </form>
 
-    <div id="result" hidden></div>
+    <div id="result" class="result" hidden></div>
+
+    <section class="support" aria-labelledby="support-title">
+      <h2 id="support-title">Email support</h2>
+      <p>Messages are filed by an automated AI support system. Include your reference (for example D-…) if you have one.</p>
+      <form id="mail-form">
+        <label for="mail_from">From (your email)</label>
+        <input id="mail_from" name="from" type="email" maxlength="254" autocomplete="email" required>
+
+        <label for="mail_subject">Subject</label>
+        <input id="mail_subject" name="subject" type="text" maxlength="200" required>
+
+        <label for="mail_body">Message</label>
+        <textarea id="mail_body" name="body" maxlength="2000" required></textarea>
+
+        <button type="submit">Send message</button>
+      </form>
+      <div id="mail-result" class="result" hidden></div>
+    </section>
   </main>
 
   <script>
@@ -213,10 +240,10 @@
       return node;
     }
 
-    function showResult(message, kind) {
-      result.replaceChildren(el("div", message));
-      result.className = kind;
-      result.hidden = false;
+    function showResult(message, kind, box = result) {
+      box.replaceChildren(el("div", message));
+      box.className = `result ${kind}`;
+      box.hidden = false;
     }
 
     // approved / escalated / denied comes from the limit control, not from the agents
@@ -241,7 +268,7 @@
         }
         result.append(list);
       }
-      result.className = OUTCOME_CLASS[outcome] || "error";
+      result.className = `result ${OUTCOME_CLASS[outcome] || "error"}`;
       result.hidden = false;
     }
 
@@ -277,6 +304,39 @@
         showResult("Could not reach the server. Please try again.", "error");
       } finally {
         button.disabled = false;
+      }
+    });
+
+    // the server answers the same way whatever happens to the mail, so there's only one success message to show
+    const mailForm = document.getElementById("mail-form");
+    const mailResult = document.getElementById("mail-result");
+    const mailButton = mailForm.querySelector("button");
+
+    mailForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      mailButton.disabled = true;
+      showResult("Sending…", "pending", mailResult);
+      const data = new FormData(mailForm);
+      try {
+        const response = await fetch("/api/mail/inbound", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ from: data.get("from").trim(), subject: data.get("subject"), body: data.get("body") }),
+        });
+        const body = await response.json();
+        if (response.ok) {
+          showResult(body.message, "ok", mailResult);
+          mailResult.append(el("div", `Reference ${body.reference}`, "meta"));
+          mailForm.reset();
+        } else if (response.status === 429) {
+          showResult("Too many messages right now. Please try again in a minute.", "error", mailResult);
+        } else {
+          showResult("The message could not be sent. Please check the fields and try again.", "error", mailResult);
+        }
+      } catch (err) {
+        showResult("Could not reach the server. Please try again.", "error", mailResult);
+      } finally {
+        mailButton.disabled = false;
       }
     });
   </script>
